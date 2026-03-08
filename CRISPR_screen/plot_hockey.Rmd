@@ -1,0 +1,178 @@
+---
+title: "plot_hockey"
+output: html_document
+---
+
+```{r}
+mageck_res <- read.delim("./mageck_counts/H3122_lDTP_vs_VEH.gene_summary.txt", sep="\t")
+mageck_res
+```
+
+```{r}
+plot_hockey <- function(dt, bot_lim=-8, top_lim=8){
+    dt$color <- ifelse(dt$pos.lfc > 0, "dodgerblue4","firebrick")
+  label.color <- ifelse((dt %>% filter(id == "KEAP1") %>% select(pos.lfc))[[1]] > 0, "dodgerblue4", "firebrick")
+  plt <- dt %>% arrange(desc(pos.lfc)) %>% mutate(rank = c(1:length(pos.lfc))) %>%
+    ggplot(aes(x=rank, y=pos.lfc, color=color)) +
+    geom_line(aes(y = 0), col = "grey" , linewidth = 1) +
+    geom_point(aes(fill=color)) + 
+    
+    ggrepel::geom_text_repel(
+            data = . %>% filter(id == "KEAP1"),
+            aes(label = id ),
+            color = label.color,
+            min.segment.length = 0,
+            max.overlaps = Inf, 
+            force_pull = 0.1, 
+            force = 2, size = 5
+          )+ ylim(bot_lim,top_lim) +
+    scale_color_manual(values=c( "dodgerblue4","firebrick")) & NoLegend() -> plt
+  return (plt)
+}
+
+```
+
+```{r}
+plot_hockey2 <- function(dt, bot_lim=-8, top_lim=8){
+  sig.genes <- dt %>% filter(pos.p.value < 0.003 | neg.p.value < 0.003) %>% select(id)
+    dt$color <- ifelse(dt$pos.lfc > 0, "dodgerblue4","firebrick")
+  label.color <- "black"
+  plt <- dt %>% arrange(desc(pos.lfc)) %>% mutate(rank = c(1:length(pos.lfc))) %>%
+    ggplot(aes(x=rank, y=pos.lfc, color=color)) +
+    geom_line(aes(y = 0), col = "grey" , linewidth = 1) +
+    geom_point(aes(fill=color)) + 
+    
+    ggrepel::geom_text_repel(
+            data = . %>% filter(id %in% sig.genes$id),
+            aes(label = id ),
+            color = label.color,
+            min.segment.length = 0,
+            max.overlaps = Inf, 
+            force_pull = 0.1, 
+            force = 2, size = 5
+          )+ ylim(bot_lim,top_lim) +
+    scale_color_manual(values=c( "dodgerblue4","firebrick")) & NoLegend() -> plt
+  return (plt)
+}
+```
+
+```{r}
+H3122.Vivo.path <- "./mageck_counts/"
+files <- c("H3122_lDTP_vs_VEH.gene_summary.txt", "H3122_eDTP_vs_VEH.gene_summary.txt")
+
+plots.score <- c()
+
+#pdf("/dawson_genomics/Projects/pfizer_lung_cancer/SR09/241127_InvivoCRISPR/analysis/HockeyPlots2.pdf", width=8, height=6)
+for (f in files){
+  mageck_res <- read.delim(file.path(H3122.Vivo.path, f))
+  hockey.plt <- plot_hockey2(mageck_res) + ggtitle(strsplit(f,"\\.")[[1]])
+  print(hockey.plt )
+  #plots <- c(plots, hockey.plt)
+  #hockey.plt.score <- plot_hockey_score(mageck_res) + ggtitle(strsplit(f,"\\.")[[1]])
+  #print(hockey.plt.score)
+  #plots.score <- c(plots.score, hockey.plt.score)
+}
+
+H358.Vivo.path <- "./mageck_counts/"
+files <- c("H358_VEH_vs_eDTP.gene_summary.txt", "H358_VEH_vs_lDTP.gene_summary.txt")
+for (f in files){
+  mageck_res <- read.delim(file.path(H358.Vivo.path, f))
+  hockey.plt <- plot_hockey2(mageck_res) + ggtitle(strsplit(f,"\\.")[[1]])
+  print(hockey.plt )
+  #plots <- c(plots, hockey.plt)
+}
+#dev.off()
+```
+```{r}
+H3122.Vivo.path <- "./mageck_counts/"
+files <- c("H3122_lDTP_vs_VEH.gene_summary.txt", "H3122_eDTP_vs_VEH.gene_summary.txt")
+
+plots.score <- c()
+
+for (f in files){
+  mageck_res <- read.delim(file.path(H3122.Vivo.path, f))
+  hockey.plt <- plot_hockey2(mageck_res) + ggtitle(strsplit(f,"\\.")[[1]])
+  print(hockey.plt )
+  plots <- c(plots, hockey.plt)
+}
+```
+
+## Plot Invitro results
+```{r}
+H3122.Vitro.path <- "./mageck_counts/"
+files <- c("H3122_D14_IC30_LOR_vs_DMSO.gene_summary.txt", "H3122_D14_IC90_LOR_vs_DMSO.gene_summary.txt", "H3122_D7_IC30_LOR_vs_DMSO.gene_summary.txt", "H3122_D7_IC90_LOR_vs_DMSO.gene_summary.txt")
+plots <- c()
+pdf("./analysis/HockeyPlots_Invitro.pdf", width=8, height=6)
+for (f in files){
+  mageck_res <- read.delim(file.path(H3122.Vitro.path, f))
+  hockey.plt <- plot_hockey(mageck_res, -2, 2) + ggtitle(strsplit(f,"\\.")[[1]])
+  print(hockey.plt )
+  plots <- c(plots, hockey.plt)
+}
+
+H358.Vitro.path <- "./mageck_counts/"
+files <- c("H358_D7_IC30_AMG510_vs_DMSO.gene_summary.txt", "H358_D14_IC30_AMG510_vs_DMSO.gene_summary.txt")
+for (f in files){
+  mageck_res <- read.delim(file.path(H358.Vitro.path, f))
+  hockey.plt <- plot_hockey(mageck_res, -2, 2) + ggtitle(strsplit(f,"\\.")[[1]])
+  print(hockey.plt )
+  plots <- c(plots, hockey.plt)
+}
+dev.off()
+```
+
+## Make manhattan plot
+```{r}
+H3122_lDTP_VEH <- "./mageck_counts/H3122_lDTP_vs_VEH.gene_summary.txt"
+mageck_res <- read.delim(H3122_lDTP_VEH)
+```
+
+```{r, fig.width=9, fig.height=7}
+mageck_res <- mageck_res[sample(nrow(mageck_res)),]
+mageck_res$random.position <- c(1:nrow(mageck_res))
+label.color <- "firebrick"
+mageck_res$color <- ifelse(mageck_res$neg.p.value < 0.05, "dodgerblue4","firebrick")
+ggplot(mageck_res, aes(x=random.position, y=-log10(neg.p.value), color=color)) + 
+  geom_line(aes(y = 1.301), col = "grey" , linewidth = 1) +
+  geom_point() +  
+    ggrepel::geom_text_repel(
+            data = . %>% filter(neg.p.value < 0.05),
+            aes(label = id ),
+            color = label.color,
+            min.segment.length = 0,
+            max.overlaps = Inf, 
+            force_pull = 0.1, 
+            force = 2, size = 4
+          )+ scale_color_manual(values=c("firebrick","#000000")) & NoLegend()
+```
+
+```{r}
+bot_lim=-8
+top_lim=8
+dt <- mageck_res
+dt$z <- (dt$pos.score - mean(dt$pos.score))/sd(dt$pos.score)
+  sig.genes <- dt %>% filter(pos.p.value < 0.005 | neg.p.value < 0.005) %>% select(id)
+  dt$color <- ifelse(dt$z > 0, "dodgerblue4","firebrick")
+  label.color <- "black"
+  plt <- dt %>% arrange(desc(z)) %>% mutate(rank = c(1:length(z))) %>%
+    ggplot(aes(x=pos.rank, y=z^3, color=color)) +
+    geom_line(aes(y = 0), col = "grey" , linewidth = 1) +
+    geom_point(aes(fill=color)) + 
+    
+    ggrepel::geom_text_repel(
+            data = . %>% filter(id %in% sig.genes$id),
+            aes(label = id ),
+            color = label.color,
+            min.segment.length = 0,
+            max.overlaps = Inf, 
+            force_pull = 0.1, 
+            force = 10, size = 5
+          )+ ylim(bot_lim,top_lim) +
+    scale_color_manual(values=c( "dodgerblue4","firebrick")) & NoLegend() -> plt
+  plt
+```
+
+```{r}
+
+```
+

@@ -1,0 +1,82 @@
+---
+title: "process_SV_data"
+output: html_document
+---
+
+```{r}
+library(dplyr)
+```
+
+## Load the SV data obtained from LINX report 
+```{r}
+H358.M2.force.purity.SVs <- read.delim("/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/force_purity/H358-M2/SV_data_force_purity.csv", sep=",")
+
+H358.M2.all.tumor.SVs <- read.delim("/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/all_tumor/H358-M2/SV_data_all_tumor.csv", sep=",")
+
+H3122.M20.force.purity.SVs <- read.delim("/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/force_purity/H3122-M20/SV_data_force_purity.csv", sep=",")
+
+H3122.M20.all.tumor.SVs <- read.delim("/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/all_tumor/H3122-M20/SV_data_all_tumor.csv", sep=",")
+```
+
+NOTE could have merged directly with the link.circos files below instead of 
+overlapping with force_purity data
+```{r}
+H358.M2.fp.filtered <- H358.M2.force.purity.SVs %>% filter(ChrEnd != "-1")
+H358.M2.all.tumor.present <- H358.M2.all.tumor.SVs %>% 
+  filter(ChrEnd != "-1") %>% 
+  # Merge with fp data
+  inner_join(H358.M2.fp.filtered, by = c("ChrStart", "ChrEnd", "PosStart", "PosEnd")) %>% 
+  # convert the positions into long integer format
+  mutate(PosStart = as.numeric(gsub(",", "", PosStart)), PosEnd = as.numeric(gsub(",", "", PosEnd))) %>% 
+  mutate(ChrStart = gsub("chr", "hs", ChrStart), ChrEnd = gsub("chr", "hs", ChrEnd))
+
+H358.M2.all.tumor.present %>% write.csv("H358_M2_SV_overlap.csv")
+
+H358.M2.all.tumor.present$color <- "red"
+```
+
+```{r}
+H3122.M20.fp.filtered <- H3122.M20.force.purity.SVs %>% filter(ChrEnd != "-1")
+H3122.M20.all.tumor.present <- H3122.M20.all.tumor.SVs %>% 
+  filter(ChrEnd != "-1") %>% 
+    # Merge with fp data
+  inner_join(H3122.M20.fp.filtered, by=c("ChrStart", "ChrEnd", "PosStart", "PosEnd")) %>% 
+  # convert the positions into long integer format
+  mutate(PosStart = as.numeric(gsub(",", "", PosStart)), PosEnd = as.numeric(gsub(",", "", PosEnd))) %>% 
+  mutate(ChrStart = gsub("chr", "hs", ChrStart), ChrEnd = gsub("chr", "hs", ChrEnd))
+H3122.M20.all.tumor.present %>% write.csv("H3122_M20_SV_overlap.csv")
+
+H3122.M20.all.tumor.present$color <- "red"
+```
+
+## Merge with CIRCOS configs
+The *.link.circos contains the information about the link data
+- merge with overlapped SV data 
+- for those that were already present in all.tumor samples change their color to red??
+```{r}
+H358.M2.links <- read.table("H358.M2.link.circos", sep="\t")
+H3122.M20.links <- read.table("H3122.M20.link.circos", sep="\t")
+
+colnames(H358.M2.links) <- c("ChrStart", "PosStart", "PosStartREDUNDANT", "ChrEnd",  "PosEnd", "PosEndREDUNDANT", "color")
+colnames(H3122.M20.links) <- c("ChrStart", "PosStart", "PosStartREDUNDANT", "ChrEnd",  "PosEnd", "PosEndREDUNDANT", "color")
+```
+
+
+```{r}
+H3122.M20.links.merged <- H3122.M20.links %>% left_join(H3122.M20.all.tumor.present, by=c("ChrStart", "ChrEnd", "PosStart", "PosEnd"))
+# Select relevant columns and replace NAs in color.y column with "black"
+H3122.M20.links.merged %>% 
+  dplyr::select(c(ChrStart, PosStart, PosStartREDUNDANT, ChrEnd, PosEnd, PosEndREDUNDANT, color.y)) %>% 
+  mutate(color.y = paste("color=", replace_na(color.y, "black"), sep="")) %>%
+  write.table("H3122.M20.link_MODIFIED.circos", col.names = F, row.names = F, quote=F, sep="\t")
+```
+
+```{r}
+H358.M2.links.merged <- H358.M2.links %>% left_join(H358.M2.all.tumor.present, by=c("ChrStart", "ChrEnd", "PosStart", "PosEnd"))
+# Select relevant columns and replace NAs in color.y column with "black"
+H358.M2.links.merged %>% 
+  dplyr::select(c(ChrStart, PosStart, PosStartREDUNDANT, ChrEnd, PosEnd, PosEndREDUNDANT, color.y)) %>% 
+  mutate(color.y = paste("color=", replace_na(color.y, "black"), sep="")) %>%
+  write.table("H358.M2.link_MODIFIED.circos", col.names = F, row.names = F, quote=F, sep="\t")
+```
+

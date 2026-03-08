@@ -1,0 +1,21 @@
+metaprogram,summarizing_characteristic
+MP1,Ciliate I
+MP2,Cell cycle (G2/M)
+MP3,Cell cycle (S phase)
+MP4,ECM organisation I
+MP5,Inflammation
+MP6,Cell cycle (M phase)
+MP7,Vascular remodelling
+MP8,Novel MP I
+MP9,Cytokine_Signaling
+MP10,Novel metaprogram II
+MP11,Novel metaprogram III
+MP12,Ciliate II
+MP13,ECM_Remodeling
+MP14,Proteostasis
+MP15,Interferon_Response
+MP16,Vascular remodelling II
+MP17,Keratinisation
+MP18,Keratinisation II
+MP19,DNA repair/ integrity
+MP20,ECM organisation II

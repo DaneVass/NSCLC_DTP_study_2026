@@ -1,0 +1,40 @@
+---
+title: "postprocess_infercnv"
+output: html_document
+---
+
+## Load the required data
+```{r}
+library(Seurat)
+library(qs)
+```
+
+```{r}
+infercnv::plot_per_group(infercv_obj_full_run,
+  on_references = FALSE,
+  on_observations = TRUE,
+  sample = FALSE,
+  out_dir = output_dir_full,
+)
+```
+
+```{r}
+library(qs)
+t0_h358 <- qread("outputs/output_dir_T0_2clust/t0_h358_seurat_withCNV.qs")
+```
+    
+```{r}
+library(ggplot2)
+pdf("./plots/t0_h358_CNVs_UMAP.pdf", width=8, height=6)
+DimPlot(t0_h358, group.by = "integrated_snn_res.0.4", reduction = "umap50")
+
+DimPlot(t0_h358, group.by="has_cnv_3", reduction = "umap50") + ggtitle("Has CNV chr3")
+FeaturePlot(t0_h358, features="proportion_scaled_dupli_3", reduction = "umap50") + ggtitle("Prop scaled duplication chr3")
+
+DimPlot(t0_h358, group.by="has_cnv_6", reduction = "umap50") + ggtitle("Has CNV chr6")
+FeaturePlot(t0_h358, features="proportion_scaled_dupli_6", reduction = "umap50") + ggtitle("Prop scaled duplication chr6")
+
+DimPlot(t0_h358, group.by="has_cnv_12", reduction = "umap50") + ggtitle("Has CNV chr12") 
+FeaturePlot(t0_h358, features="proportion_scaled_dupli_12", reduction = "umap50") + ggtitle("Prop scaled duplication chr12")
+dev.off()
+```

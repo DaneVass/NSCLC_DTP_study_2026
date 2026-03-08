@@ -1,0 +1,223 @@
+---
+title: "CRISPR_SR05"
+author: "Jakub"
+date: '2024-10-10'
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+fastq dir: /dawson_genomics/Projects/pfizer_lung_cancer/SR05/CRISPR_screen/data
+project dir: /dawson_genomics/Projects/pfizer_lung_cancer/SR05/CRISPR_screen/
+
+# load libraries and set paths
+```{r}
+library(data.table)
+library(limma)
+library(ggplot2)
+library(EnhancedVolcano)
+library(ggrepel)
+library(dplyr)
+
+project.dir <- "/dawson_genomics/Projects/pfizer_lung_cancer/h358_CRISPR/invivo_screen/scripts/map_outs_TopUP"
+counts.dir <- file.path(project.dir, "guide_counts")
+plots.dir <- file.path(project.dir, "plots")
+```
+
+# combine guide counts into a counts table
+```{r}
+gc.files <- list.files(counts.dir)
+all.counts <- fread(file.path(counts.dir, gc.files[1]), skip = 1)
+colnames(all.counts) <- c(gc.files[1], "sgRNA")
+for(gc in gc.files[-1]){
+  counts <- fread(file.path(counts.dir, gc), skip = 1)
+  colnames(counts) <- c(gc, "sgRNA")
+  all.counts <- merge(all.counts, counts, by = "sgRNA", all = TRUE)
+}
+colnames(all.counts) <- gsub(".guideCounts.txt", "", colnames(all.counts))
+```
+
+```{r}
+all.counts$gene <- sapply(strsplit(all.counts$sgRNA,"_"), '[',1)
+```
+
+
+```{r}
+# clear up any issues or formatting that are problematic for mageck
+# change any NAs to 0 counts 
+all.counts[is.na(all.counts)] <- 0
+all.counts$gene[which(all.counts$gene == 0)] <- ""
+
+# if no gene name use ensembl ID
+nogene <- which(all.counts$gene == "")
+all.counts$gene[nogene] <- strsplit2(all.counts$sgRNA, "_")[nogene, 2]
+```
+
+### sample names
+SAMPLE ID NOTES
+#####
+
+## Split Nontarget guides into buckets
+```{r}
+split_buckets <- function(counts.df){
+  nontarget_sgRNAs <- counts.df$sgRNA[counts.df$gene == "NONtarget"]
+  sgRNA_index <- as.numeric(strsplit2(nontarget_sgRNAs, "_G")[, 2])
+  data <- c(1:max(sgRNA_index))
+
+  # Shuffle the array randomly
+  set.seed(123)  # Set seed for reproducibility
+  shuffled_data <- sample(data)
+  
+  # Split the shuffled array into 20 equal-sized buckets
+  buckets <- split(shuffled_data, ceiling(seq_along(shuffled_data) / (length(data) / 20)))
+  
+  # View the resulting buckets
+  for (b in names(buckets)){
+    indices <- buckets[[b]]
+    sgRNAs <- paste("NONtarget_G", buckets[[b]], sep="")
+    counts.df[counts.df$sgRNA %in% sgRNAs]$gene <- paste("NONtarget", b, sep="")
+  }
+  return (counts.df)
+  
+}
+```
+
+# Save the preprocessed results
+```{r}
+all.counts <- all.counts[,c(1,29,2:28)]
+all.counts <- split_buckets(all.counts)
+write.table(
+  all.counts,
+  "./map_outs/all_guideCounts.txt",
+  sep = "\t",
+  col.names = TRUE,
+  row.names = FALSE,
+  quote = FALSE
+)
+```
+
+D14 IC90
+H3122-FDA-D14-DMSO-IC90-4_S4
+H3122-FDA-D14-LOR-IC90-8_S8
+
+D14 IC30
+H3122-FDA-D14-LOR-IC30-7_S7
+H3122-FDA-D14-DMSO-IC30-3_S3
+
+D7 IC30
+H3122-FDA-D7-DMSO-IC30-1_S1
+H3122-FDA-D7-LOR-IC30-5_S5
+
+D7 IC90
+H3122-FDA-D7-DMSO-IC90-2_S2
+H3122-FDA-D7-LOR-IC90-6_S6
+
+## MAGECK-FLUTE
+```{r}
+file3 = "./MLE/sample1.gene_summary.txt"
+FluteMLE(file3, treatname="H3122-FDA-D14-DMSO-IC30-3_S3", ctrlname="control", organism="hsa")
+```
+
+```{r}
+experiment.names <- colnames(all.counts)[c(3:11)]
+```
+```{r}
+#for (exp in experiment.names){
+gene.sum <- paste("./mageck_counts/H3122_D7_IC30_LOR_vs_DMSO.gene_summary.txt")
+sgrna.sum <- paste("./mageck_counts/H3122_D7_IC30_LOR_vs_DMSO.sgrna_summary.txt")
+
+FluteRRA(gene.sum, sgrna.sum, proj="SR05_CRISPR", organism="hsa", outdir = "./", incorporateDepmap = TRUE)
+```
+```{r}
+countsummary = read.delim(, check.names = FALSE)
+```
+
+
+```{r}
+p2 = sgRankView(sdata, top = 4, bottom = 4)
+print(p2)
+```
+
+
+# run mageck test for desired comparisons
+```{bash}
+mkdir mageck_counts
+
+module purge
+module load mageck/0.5.9
+module load scipy/0.17.0
+module load R/4.2.0
+
+WORK_DIR="./map_outs/"
+mageck test -k ${WORK_DIR}/all_guideCounts.txt -t H3122-FDA-D7-LOR-IC30-5_S5 -c H3122-FDA-D7-DMSO-IC30-1_S1 -n mageck_counts/H3122_D7_IC30_LOR_vs_DMSO --pdf-report --keep-tmp
+mageck test -k ${WORK_DIR}/all_guideCounts.txt -t H3122-FDA-D7-LOR-IC90-6_S6 -c H3122-FDA-D7-DMSO-IC90-2_S2 -n mageck_counts/H3122_D7_IC90_LOR_vs_DMSO --pdf-report --keep-tmp
+
+mageck test -k ${WORK_DIR}/all_guideCounts.txt -t H3122-FDA-D14-LOR-IC30-7_S7 -c H3122-FDA-D14-DMSO-IC30-3_S3 -n mageck_counts/H3122_D14_IC30_LOR_vs_DMSO --pdf-report --keep-tmp
+mageck test -k ${WORK_DIR}/all_guideCounts.txt -t H3122-FDA-D14-LOR-IC90-8_S8 -c H3122-FDA-D14-DMSO-IC90-4_S4 -n mageck_counts/H3122_D14_IC90_LOR_vs_DMSO --pdf-report --keep-tmp
+```
+
+# for genes of interest extract best performing guide from each experiment
+```{r}
+mag.dir <- file.path(project.dir, "mageck_counts")
+
+comps <- c("H3122_D7_IC30_LOR_vs_DMSO", "H3122_D7_IC90_LOR_vs_DMSO", "H3122_D14_IC30_LOR_vs_DMSO", "H3122_D14_IC30_LOR_vs_DMSO", "H3122-FDA-LOR-IC30_D7_vs_D14", "H3122-FDA-LOR-IC90_D7_vs_D14")#, "H3122_D14_IC90_LOR_vs_DMSO")
+#gois <- c("HDAC3", "TBL1XR1", "INO80", "INO80D", "INO80E", "TFPT", "UCHL5", "NFRKB", "EP300", "CREBBP")
+
+top.sg <- NULL
+for(comp.i in 1:length(comps)){
+  sg.table <- fread(file.path(mag.dir, paste0(comps[comp.i], ".sgrna_summary.txt")))
+  top.sgs <- sg.table %>% group_by(Gene) %>% summarise(score = max(score), p_val=p.high, high.in.treatment=high_in_treatment)
+}
+```
+```{r}
+df <- read.csv(paste(mag.dir, "/H3122_D7_IC30_LOR_vs_DMSO.gene_summary.txt", sep=""), sep="\t")
+df$SIG <- df$neg.p.value < 0.05
+```
+
+## Create scatterplot highlighting significant genes 
+```{r}
+conditions <- c("/H3122_D7_IC30_LOR_vs_DMSO", "/H3122_D14_IC30_LOR_vs_DMSO", "/H3122-FDA-DMSO-IC30_D7_vs_D14", "/IC30_DMSO_FDA_baseline_vs_D7")
+
+pdf(paste0(plots.dir, "/IC30_sigGenes.pdf"), width=8, height=8)
+for (condition in conditions){
+  df <- read.csv(paste(mag.dir, condition, ".gene_summary.txt", sep=""), sep="\t")
+  
+  df$SIG <- df$neg.p.value < 0.05 & df$neg.lfc < -0.5
+    print(ggplot(df, aes(x = neg.lfc, y = -log10(neg.p.value), color=SIG))+
+      geom_point() +
+    theme_minimal() +
+  
+      geom_label_repel(aes(label = ifelse(SIG == TRUE, id, "")), max.overlaps = 500, size = 4, point.padding = 0.5, box.padding = 0.15)+
+        scale_color_manual(values = c("gray25","red")) +
+      labs(title=condition)+         
+      geom_vline(xintercept=c(-0.5), col="red", lty=3) +
+        geom_hline(yintercept=-log10(0.05), col="red", lty=3) 
+    )
+}
+dev.off()
+```
+```{r}
+conditions <- c("/H3122_D7_IC90_LOR_vs_DMSO", "/H3122_D14_IC90_LOR_vs_DMSO", "/H3122-FDA-DMSO-IC90_D7_vs_D14")
+
+pdf(paste0(plots.dir, "/IC90_sigGenes.pdf"), width=8, height=8)
+for (condition in conditions){
+  print(condition)
+  df <- read.csv(paste(mag.dir, condition, ".gene_summary.txt", sep=""), sep="\t")
+  
+  df$SIG <- df$pos.p.value < 0.05 & df$pos.lfc > 0.5
+    print(ggplot(df, aes(x = pos.lfc, y = -log10(pos.p.value), color=SIG))+
+      geom_point() +
+    theme_minimal() +
+  
+      geom_label_repel(aes(label = ifelse(SIG == TRUE, id, "")), max.overlaps = 500, size = 4, point.padding = 0.5, box.padding = 0.15)+
+        scale_color_manual(values = c("gray25","red")) +
+      labs(title=condition)+         
+      geom_vline(xintercept=c(0.5), col="red", lty=3) +
+        geom_hline(yintercept=-log10(0.05), col="red", lty=3) 
+    )
+}
+dev.off()
+```
+

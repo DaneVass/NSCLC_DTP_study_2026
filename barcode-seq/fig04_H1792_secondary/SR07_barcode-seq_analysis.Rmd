@@ -1,0 +1,538 @@
+---
+title: "SR07 barcode preprocessing and analysis - DV"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+#----- Import Packages
+```{r, warning=F, message=F}
+library(ggplot2)
+library(data.table)
+library(dplyr)
+library(assertthat)
+library(seqinr)
+library(fastmatch)
+library(venn)
+library(VennDiagram)
+library(bartools)
+
+```
+
+#----- Setup Environment
+```{r}
+# setup environment and output folders
+plot.dir <- file.path(getwd(), "plots")
+results.dir <- file.path(getwd(), "results")
+
+dir.create(plot.dir, showWarnings = F, recursive = T)
+dir.create(results.dir, showWarnings = F, recursive = T)
+```
+
+#----- Define Common Functions
+This code chunk defines common functions that will be used throughout the analysis
+```{r}
+
+# get object name as string
+getname <- function(v1) {
+    deparse(substitute(v1))
+}
+
+# fasta output from dataframe function
+writeFasta <- function(data, filename){
+    fastaLines = c()
+    for (rowNum in 1:nrow(data)){
+        fastaLines = c(fastaLines, as.character(paste(">", data[rowNum,1], sep = "")))
+        fastaLines = c(fastaLines,as.character(data[rowNum,2]))
+    }
+    fileConn<-file(filename)
+    writeLines(fastaLines, fileConn)
+    close(fileConn)
+}
+
+# Barcode frequency distribution
+plot.barcode.dist <- function(barcodes, samplename){
+    ggplot(barcodes, aes(y=Raw_count, x=seq(1,length(rownames(barcodes))))) +
+        geom_point(stat = "identity", show.legend = F) + scale_y_continuous(trans='log10') +
+        theme_bw() +
+        scale_size_manual(values=c(2,2)) +
+        geom_hline(yintercept = 100, color = "grey40") +
+        xlab("Barcode") +
+        ylab("Count") +
+        ggtitle(paste(samplename, ": Barcode frequency distribution"))
+    ggsave(paste(plot.dir,'/', samplename, "_barcode_frequency_distribution.png", sep = ''), dpi = 300)
+}
+
+# Barcode cumulative sum plot
+plot.barcode.cumsum <- function(barcodes, samplename){
+    sorted <- sort(barcodes$Raw_count, decreasing = T)
+    barcodes <- barcodes[sorted,]
+    colsum <- sum(sorted)
+    colsum.90 <- sum(sorted)*0.9
+    colsum.99 <- sum(sorted)*0.99
+    cumsum <- cumsum(sorted)
+    cumsum <- cumsum/max(cumsum)
+    length(cumsum)
+    b <- seq(1,length(cumsum),1)
+    b <- b/length(cumsum)
+    d <- data.frame(barcode=b, proportion=cumsum)
+    dim(d)
+    
+    ggplot(d, aes(y=proportion, x=barcode)) +
+        geom_point(stat = "identity", show.legend = F) +
+        theme_bw() +
+        scale_size_manual(values=c(2,2)) +
+        xlab("Barcode rank (Proportion)") +
+        ylab("Cumulative Sum (Proportion)") +
+        ggtitle(paste(samplename, ": Barcode cumulative sum"))
+    ggsave(paste(plot.dir, '/', samplename, "_cumulative_sum_distribution.png", sep = ''), dpi = 300)
+}
+
+parse.starcode <- function(sample, samplename, raw.count.threshold = 20, prefix = "test"){
+    #str(sample)
+    samplename <- samplename
+    barcodes <- sample
+    colnames(barcodes) <- c("Barcode", "Raw_count")
+    barcodes$Raw_count <- as.numeric(barcodes$Raw_count)
+    barcodes.out <- barcodes[which(barcodes$Raw_count >= raw.count.threshold),] # set arbitrary cutoff of 20, down from 100
+
+    # Generate rank and proportion information
+    raw.total.count <- sum(barcodes$Raw_count)
+    raw.proportion <- 100*(barcodes$Raw_count/raw.total.count)
+    are_equal(sum(raw.proportion), 100)
+
+    filtered.total.count <- sum(barcodes.out$Raw_count)
+    filtered.proportion <- 100*(barcodes.out$Raw_count/filtered.total.count)
+    are_equal(sum(filtered.proportion), 100)
+
+    filtered.counts.starcode <- sum(barcodes[barcodes$Raw_count >= raw.count.threshold,2])
+    proportion.starcode <- 100*(filtered.counts.starcode/raw.total.count)
+
+    filtered.counts.starcode
+    
+    # output barcode library as fasta
+    rank <- seq(1,length(rownames(barcodes.out)))
+    rank <- paste(prefix, "_Barcode_", rank, sep = '')
+    barcodes.out$Rank <- rank
+    fasta.name <- paste(samplename,".fasta", sep = '')
+    #writeFasta(barcodes.out[,c(3,1)], fasta.name)
+    seqinr::write.fasta(sequences = as.list(barcodes.out$Barcode), names = barcodes.out$Rank, file.out =
+                          file.path(results.dir,fasta.name), open = "w")
+
+    # output barcode library as txt
+    write.table(barcodes.out, paste(results.dir, '/', samplename, "_barcodes.txt", sep = ""), quote = F)
+
+    # Plotting
+    num.total <- length(rownames(barcodes))
+    num.filtered <- length(rownames(barcodes.out))
+    prop.filtered <- num.filtered / num.total
+
+    # plot barcode distributions
+    plot.barcode.dist(barcodes, samplename)
+    plot.barcode.dist(barcodes.out, paste(samplename,"_filtered.png", sep = ""))
+
+    # plot barcode cumulative sum plot - Filtered barcodes
+    plot.barcode.cumsum(barcodes, samplename)
+    plot.barcode.cumsum(barcodes.out, paste(samplename,"_filtered.png", sep = ""))
+}
+
+ggplotRegression <- function(fit, title) {
+  ggplot(fit$model, aes_string(x = names(fit$model)[2], y = names(fit$model)[1])) +
+    geom_point() +
+    stat_smooth(method = "lm", col = "blue") +
+    ggtitle(title, subtitle = paste("Adj R2 = ",signif(summary(fit)$adj.r.squared, 5),
+                       "Intercept =",signif(fit$coef[[1]],5 ),
+                       " Slope =",signif(fit$coef[[2]], 5),
+                       " P =",signif(summary(fit)$coef[2,4], 5) )) +
+    geom_rug(col=rgb(.5,0,0,alpha=.2)) +
+    theme_bw()
+}
+
+```
+
+#----- Sample and Library Info
+
+H1792 treatment experiment using secondary lines recovered from primary (M13 and M14)
+
+There are two primary mouse lines M13 and M14 (mouse1)
+
+BARtab was previously run on all datasets by Jakub
+
+#----- Data import and QC
+
+## load samplesheet
+```{r}
+samplesheet <- read.csv("./SR07_samplesheet.csv", header = T)
+samplesheet
+```
+
+#-------------------------------
+
+## import count data and metadata into a DGEList object
+```{r}
+dge <- edgeR::readDGE(files = samplesheet, group = samplesheet$Group, labels = samplesheet$Sample, header = T)
+dim(dge)
+```
+
+## plot bartab QC
+```{r}
+plotBARtabFilterQC("/dawson_genomics/Projects/pfizer_lung_cancer/SR07/barcodeseq/bartab_out_new/")
+ggsave("./plots/BARtabFilterQC.pdf", width = 8)
+plotBARtabMapQC("/dawson_genomics/Projects/pfizer_lung_cancer/SR07/barcodeseq/bartab_out_new/")
+ggsave("./plots/BARtabMapQC.pdf", width = 8)
+```
+
+## Filter mapped samples using absolute or relative abundance thresholds. 
+```{r fig.width=7, fig.height=8}
+thresholdCounts(dge, type = "absolute", threshold = 1, minSamples = 1, plot = T, group = "Treatment") + coord_flip()
+ggsave("./plots/thresholdBarcodes_1_treatment.pdf")
+
+thresholdCounts(dge, type = "absolute", threshold = 50, minSamples = 2, plot = T, group = "Treatment") + coord_flip()
+ggsave("plots/thresholdBarcodes_50_treatment.pdf")
+```
+
+# filter GFP / mCH reads
+```{r}
+dge.gfp <- dge[grep("GFP", rownames(dge$counts)),]
+dge <- dge[grep("mCHERRY", rownames(dge$counts)),]
+```
+
+
+## plot raw and filtered read counts
+```{r fig.height=8, fig.width=5}
+plotReadCounts(dge, group = "Treatment")
+ggsave("plots/raw_read_counts.pdf")
+dge <- thresholdCounts(dge, type = "absolute", threshold = 50, minSamples = 2, plot = F, group = "Treatment")
+ggsave("plots/filtered_read_counts.pdf")
+```
+
+#----------- Sample filtering
+
+## calc technical replicate correlations
+```{r}
+corrs <- calcReplicateCorr(dge, group = "Group")
+corrs
+message("poor corrs")
+corrs[which(corrs < 0.9)]
+```
+
+## filter out poorly correlated samples
+```{r}
+poor.corr.samps <- names(corrs[which(corrs < 0.9)])
+dge.filtered <- dge #dge[,-which(dge$samples$Group %in% poor.corr.samps)]
+```
+
+## plot barcode correlation matrices - full dataset
+```{r fig.height=6}
+plotBarcodeCorrelation(dge.filtered, clustered = T, method = "spearman")
+ggsave("plots/SR07_filtered_spearman_corr_clustered.pdf")
+
+plotBarcodeCorrelation(dge.filtered, clustered = T, method = "pearson")
+ggsave("plots/SR07_filtered_pearson_corr_clustered.pdf")
+```
+
+## examine strongest correlations for samples with low tech rep corrs
+```{r}
+corrs <- calcReplicateCorr(dge, group = "Group")
+
+cormat <- stats::cor(x = dge$counts, method = "pearson")
+
+cormat_low_cor <-
+  cormat[dge$samples$Group %in% names(corrs[which(corrs < 0.9)]), ]
+
+low_cor <- apply(
+  cormat_low_cor,
+  FUN = function(x) {
+    i <- names(x[x == 1])
+    x <- x[x != 1]
+    k <- x[which(x == max(x), arr.ind = T)]
+    c(names(k), round(unname(k), 4))
+  },
+  MARGIN = 1
+)
+
+t(as.data.frame(low_cor))
+```
+
+## recode treatments
+```{r}
+dge.filtered$samples$Treatment <- recode(dge.filtered$samples$Treatment, 
+                                "T0" = "A_T0",
+                                "invivoT0" = "B_ENGRAFT",
+                                "VEH" = "C_VEH",
+                                "DTP" = "D_DTP",
+                                "REL" = "E_REL",
+                                "REF" = "F_REF")
+```
+
+## save filtered dataset
+```{r}
+saveRDS(dge.filtered, "results/SR07_all_samples_filtered_DGElist.rds")
+```
+
+## whole dataset bubbleplot
+```{r}
+plotBarcodeBubble(dge.filtered, group="Treatment")
+ggsave("plots/SR07_barcodeBubbleplot_all_reps_post-filter.pdf")
+```
+
+## split M13 and M14 datasets
+```{r}
+M13 <- dge.filtered[,which(dge.filtered$samples$Mouse1 %in% c("M13", "T0"))]
+M14 <- dge.filtered[,which(dge.filtered$samples$Mouse1 %in% c("M14", "T0"))]
+```
+
+## Threshold counts for each cell line separately 
+Because they were all barcoded independently. This removes potential contamination by index hopping or sporadic cross-sample contamination. 
+```{r}
+M13 <- thresholdCounts(
+  M13,
+  type = "absolute",
+  threshold = 50,
+  minSamples = 2,
+  plot = F
+)
+M13 <- M13[,-c(39,40)]
+
+M14 <- thresholdCounts(
+  M14,
+  type = "absolute",
+  threshold = 5,
+  minSamples = 2,
+  plot = F
+)
+M14 <- M14[,-c(37,38)]
+
+```
+
+## repeat coors
+```{r}
+M13.corrs <- calcReplicateCorr(M13, group = "Group")
+M13.corrs
+
+M14.corrs <- calcReplicateCorr(M14, group = "Group")
+M14.corrs
+
+```
+
+## repeat correlation heatmaps per mouse1 line
+```{r}
+plotBarcodeCorrelation(M13, clustered = T, method = "pearson")
+ggsave("plots/SR07_M13_pearson_corr_clustered.pdf")
+
+plotBarcodeCorrelation(M14, clustered = T, method = "pearson")
+ggsave("plots/SR07_M14_pearson_corr_clustered.pdf")
+
+plotBarcodeCorrelation(M13, clustered = T, method = "spearman")
+ggsave("plots/SR07_M13_spearman_corr_clustered.pdf")
+
+plotBarcodeCorrelation(M14, clustered = T, method = "spearman")
+ggsave("plots/SR07_M14_spearman_corr_clustered.pdf")
+```
+
+## collapse replicates for whole dataset and per cell line
+```{r}
+dge_collapsed <- bartools::collapseReplicates(
+  dge.filtered,
+  group = "Group",
+  method = "mean"
+)
+M13 <- bartools::collapseReplicates(
+  M13,
+  group = "Group",
+  method = "mean"
+)
+M14 <- bartools::collapseReplicates(
+  M14,
+  group = "Group",
+  method = "mean"
+)
+```
+
+## save DGEList objects
+```{r}
+saveRDS(dge_collapsed, "results/SR07_barcode_seq_counts_combined_collapsed.Rds")
+saveRDS(M13, "results/M13_barcode_seq_counts_combined_collapsed.Rds")
+saveRDS(M14, "results/M14_barcode_seq_counts_combined_collapsed.Rds")
+```
+
+#----------- Visualisation
+
+## read in cell line datasets
+```{r}
+dge_collapsed <- readRDS("results/SR07_barcode_seq_counts_combined_collapsed.Rds")
+M13 <- readRDS("results/M13_barcode_seq_counts_combined_collapsed.Rds")
+M14 <- readRDS("results/M14_barcode_seq_counts_combined_collapsed.Rds")
+```
+
+## shorten barcode name
+```{r}
+rownames(M13) <- gsub("SPLINTR_mCHERRY_V2_Barcode", "BC", rownames(M13))
+rownames(M14) <- gsub("SPLINTR_mCHERRY_V2_Barcode", "BC", rownames(M14))
+```
+
+## Ordered Bubbleplots - M13
+```{r}
+plotOrderedBubble(
+  normaliseCounts(M13), 
+  proportionCutoff = 10,
+  labelBarcodes = T,
+  orderSample = "H1792-M13-T0",
+  pseudoCount = T, 
+  filterCutoff = 0,
+  group = "Treatment"
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots/M13_ordered_bubble_unfiltered.pdf")
+
+```
+
+## Ordered Bubbleplots - M14
+```{r}
+plotOrderedBubble(
+  normaliseCounts(M14), 
+  proportionCutoff = 10,
+  labelBarcodes = T,
+  orderSample = "H1792-M14-T0",
+  pseudoCount = T, 
+  filterCutoff = 0,
+  group = "Treatment"
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots/M14_ordered_bubble_unfiltered.pdf")
+
+plotOrderedBubble(
+  normaliseCounts(M14), 
+  proportionCutoff = 10,
+  labelBarcodes = T,
+  orderSample = "H1792-M14-T0",
+  colorDominant = T,
+  pseudoCount = T, 
+  filterCutoff = 0.005,
+  group = "Treatment"
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots/M14_ordered_bubble_filtered_0.005.pdf")
+
+```
+
+## Function to plot number of barcodes per sample in top 95th percentile. 
+```{r}
+plotDetectedBarcodes(M13, percentile = 0.90, plot = T, group = "Treatment")
+ggsave("plots/M13_90pc_barcodes.pdf")
+plotDetectedBarcodes(M14, percentile = 0.90, plot = T, group = "Treatment")
+ggsave("plots/M14_90pc_barcodes.pdf")
+```
+
+## most abundant barcodes in tumors for each cell line
+```{r}
+M13.dominant <- getDominantBarcodes(M13, threshold = 0.1) # all bc over 10% freq
+M14.dominant <- getDominantBarcodes(M14, threshold = 0.1) # all bc over 10% freq
+
+dom.bc <- list(M13 = M13.dominant,
+               M14 = M14.dominant)
+saveRDS(dom.bc, "results/dom.bc.rds")
+```
+
+## get percentile barcodes
+```{r}
+M13.90p <- bartools::calcPercentileBarcodes(M13, percentile = 0.9)
+write.table(M13.90p$NumBarcodes, "./results/M13.90th.percentile.numbarcodes.txt", row.names = F, quote = F)
+
+M14.90p <- bartools::calcPercentileBarcodes(M14, percentile = 0.9)
+write.table(M14.90p$NumBarcodes, "./results/M14.90th.percentile.numbarcodes.txt", row.names = F, quote = F)
+```
+
+## plot stacked barplot of clonal abundances
+```{r}
+bartools::plotBarcodeHistogram(M13, topN = 10, alphaLowFreq = 1, seedColors = 2, orderSamples = colnames(M13)[order(M13$samples$Treatment)])
+ggsave("plots/M13_stacked_barplot_barcodes.pdf")
+bartools::plotBarcodeHistogram(M14, topN = 10, alphaLowFreq = 0.5, seedColors = 1, orderSamples = colnames(M14)[order(M14$samples$Treatment)])
+ggsave("plots/M14_stacked_barplot_barcodes.pdf")
+```
+
+## PCA plot
+```{r}
+plotBarcodePCA(M13, groups = "Treatment")
+ggsave("plots/M13_barcode_PCA.pdf")
+plotBarcodePCA(M14, groups = "Treatment")
+ggsave("plots/M14_barcode_PCA.pdf")
+```
+
+## plot barcode correlation matrices - full dataset
+```{r fig.height=6}
+plotBarcodeCorrelation(M13, clustered = T, method = "pearson")
+ggsave("plots/SR07_M13_filtered_collapsed_pearson_corr_clustered.pdf")
+plotBarcodeCorrelation(M14, clustered = T, method = "pearson")
+ggsave("plots/SR07_M14_filtered_collapsed_pearson_corr_clustered.pdf")
+```
+
+```{r}
+PlotDetectedBarcodesSample <- function(dge_collapsed, cell_line, percentile=0.95) {
+  bc_count_percentile <- merge(
+    plotDetectedBarcodes(dge_collapsed, percentile = percentile, plot = F),
+    dge_collapsed$samples,
+    by.x = "Sample",
+    by.y = "Group"
+  )
+  
+  bc_count_percentile <- bc_count_percentile %>%
+    dplyr::filter(grepl(paste0(cell_line, "-M"), Sample) |
+                    Sample == paste0(cell_line, "-T0-1e6")) %>%
+    group_by(Cells) %>%
+    mutate(Barcodes_mean = mean(NumBarcodes)) %>%
+    ungroup() %>%
+    dplyr::mutate(Cells_factor = factor(
+      Cells,
+      levels = c("T0", "2M", "5M"),
+      ordered = T
+    ))
+  
+  bc_count_percentile %>%
+    ggplot(aes(x = Cells_factor, fill = Cells)) +
+    geom_bar(
+      data = bc_count_percentile %>% select(Barcodes_mean, Cells, Cells_factor) %>% unique(),
+      aes(y = Barcodes_mean),
+      stat = "identity"
+    ) +
+    geom_text(aes(y = Barcodes_mean, label = Barcodes_mean), vjust = -2) +
+    geom_quasirandom(aes(y = NumBarcodes)) +
+    ylim(0, max(bc_count_percentile$NumBarcodes)*1.25) +
+    theme_bw() +
+    ggtitle(cell_line) +
+    theme(panel.grid = element_blank()) +
+    ylab("NumBarcodes")
+}
+```
+
+```{r}
+    plot.dat <- plotDetectedBarcodes(M14, group = "Treatment", plot = F, percentile = 0.9) %>% 
+    group_by(Group) %>%
+    mutate(Barcodes_mean = mean(NumBarcodes)) %>%
+    ungroup() %>%
+    dplyr::mutate(group_factor = factor(
+      Group,
+      levels = c("M14_T0", "B_ENGRAFT", "C_VEH", "D_DTP", "E_REL", "F_REF"),
+      ordered = T))
+
+plot.dat %>%
+    ggplot(aes(x = group_factor, fill = Group)) +
+    geom_bar(
+      data = plot.dat %>% select(Barcodes_mean, Group, group_factor) %>% unique(),
+      aes(y = Barcodes_mean),
+      stat = "identity"
+    ) +
+    #geom_text(aes(y = Barcodes_mean, label = round(Barcodes_mean, 1)), vjust = -2) +
+    ggbeeswarm::geom_quasirandom(aes(y = NumBarcodes)) +
+    ylim(0, max(plot.dat$NumBarcodes)*1.1) +
+    theme_bw() +
+    ggtitle("Treatment - 90th pct") +
+    theme(panel.grid = element_blank()) +
+    ylab("NumBarcodes") +
+  scale_y_log10()
+ggsave("./plots/M14_detected_barcodes_grouped_barplot.pdf")
+  
+```
+
+#----------- Session Info
+```{r}
+sessionInfo()
+```

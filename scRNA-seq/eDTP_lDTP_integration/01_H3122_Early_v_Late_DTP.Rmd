@@ -1,0 +1,559 @@
+---
+title: "H3122 - Early vs Late DTP analysis"
+output: html_notebook
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+Early vs Late DTP analysis for H3122 cell line (EML4::ALK)
+
+#---------------- \# Setup #----------------
+
+## load libraries
+
+```{r}
+library(bartools)
+library(Seurat)
+dir = "./"
+source("seurat_analysis.R")
+source("sc-funcs.R")
+library(tidyverse)
+library(RColorBrewer)
+library(data.table)
+library(eulerr)
+library(qs)
+library(qs2)
+library(viridis)
+library(SingleCellExperiment)
+library(scDblFinder)
+library(cowplot)
+library(fgsea)
+library(RColorBrewer)
+library(paletteer)
+library(UCell)
+library(enrichR)
+library(harmony)
+
+`%notin%` <- Negate(`%in%`)
+set.seed(10101)
+
+
+options(future.globals.maxSize = 24*1024^3) 
+```
+
+## setup output dirs
+
+```{r}
+results.dir <- file.path(getwd(), "results")
+dir.create(results.dir, showWarnings = F)
+plots.dir <- file.path(getwd(), "results")
+dir.create(plots.dir, showWarnings = F)
+```
+
+## load gene sets and lists
+
+
+# source lung gene lists
+source("/dawson_genomics/Projects/pfizer_lung_cancer/lung_cell_type_signatures.R")
+
+# import msigdb gene lists
+pathways.hallmark <- gmtPathways("~/databases/msigdb/h.all.v7.2.symbols.gmt")
+pathways.c2 <- gmtPathways("~/databases/msigdb/c2.all.v7.2.symbols.gmt")
+pathways.c3 <- gmtPathways("~/databases/msigdb/c3.all.v7.2.symbols.gmt")
+pathways.c5 <- gmtPathways("~/databases/msigdb/c5.all.v7.4.symbols.gmt")
+pathways.c6 <- gmtPathways("~/databases/msigdb/c6.all.v7.2.symbols.gmt")
+pathways.c7 <- gmtPathways("~/databases/msigdb/c7.all.v7.2.symbols.gmt")
+pathways.c8 <- gmtPathways("~/databases/msigdb/c8.all.v7.2.symbols.gmt")
+
+pathways.all <- list(hallmark = pathways.hallmark, 
+                     curated = pathways.c2, 
+                     regulatory.targets = pathways.c3, 
+                     ontology = pathways.c5, 
+                     oncogenic = pathways.c6, 
+                     immunologic = pathways.c7, 
+                     cell.type = pathways.c8)
+#str(pathways.all)
+
+# setup enrichR 
+dbs <- listEnrichrDbs()
+dbs <- c("GO_Molecular_Function_2023", "GO_Cellular_Component_2023", "GO_Biological_Process_2023", "KEGG_2021_Human", "InterPro_Domains_2019", "MSigDB_Hallmark_2020", "Enrichr_Users_Contributed_Lists_2020", "MGI_Mammalian_Phenotype_Level_4_2021", "CellMarker_Augmented_2021", "Azimuth_Cell_Types_2021", "PanglaoDB_Augmented_2021", "Orphanet_Augmented_2021", "Disease_Signatures_from_GEO_up_2014", "MSigDB_Oncogenic_Signatures", "Cancer_Cell_Line_Encyclopedia", "NCI-60_Cancer_Cell_Lines", "DisGeNET")
+
+
+## import datasets
+
+```{r}
+# H3122 early DTP
+H3122.early.invivo <-  qs_read(file.path(pfizer_dir, "/SR05/scRNAseq/DV_SR05_scRNA_analysis/SR05_DV_plots/outputs/SR05_invivo.qs2"))
+#H3122.early.DTP <-  qs_read(file.path(pfizer_dir,"/SR05/scRNAseq/DV_SR05_scRNA_analysis/SR05_DV_plots/outputs/SR05_DTP.qs2"))
+
+# H3122 late DTP
+H3122.late.invivo <- readRDS(file.path(pfizer_dir,"SR03_04/analysis/SR03-04_scRNA_analysis/H3122_SR03_invivo.rds"))
+#H3122.late.DTP <- qs_read(file.path(pfizer_dir,"SR03_04/analysis/SR03-04_scRNA_analysis/H3122_SR03_DTP.qs2"))
+```
+
+```{r}
+H3122.early.all <- qread(file.path(pfizer_dir,"SR05/scRNAseq/analysis/SR05_GFP_barcodes.qs"))
+
+H3122.late.all <- qs_read(file.path(pfizer_dir,"SR03_04/analysis/SR03-04_scRNA_analysis/H3122_SR03.qs2")) 
+```
+
+
+## Dimplots of datasets
+
+```{r}
+DimPlot(H3122.early.invivo, reduction = "umap50")
+#DimPlot(H3122.early.DTP, reduction = "umap50")
+
+DimPlot(H3122.late.invivo, reduction = "umap50")
+#DimPlot(H3122.late.DTP, reduction = "umap50")
+
+```
+
+## collect objects for integration
+
+```{r}
+H3122.early.all$orig.ident <- "H3122_early"
+H3122.late.all$orig.ident <- "H3122_late"
+H3122.early.all$batch <- "parse"
+H3122.late.all$batch <- "10X"
+
+
+H3122.early.invivo$orig.ident <- "H3122_early"
+H3122.late.invivo$orig.ident <- "H3122_late"
+H3122.early.invivo$batch <- "parse"
+H3122.late.invivo$batch <- "10X"
+#H3122.early.DTP$orig.ident <- "H3122_early_DTP"
+#H3122.late.DTP$orig.ident <- "H3122_late_DTP"
+#H3122.early.DTP$batch <- "parse"
+#H3122.late.DTP$batch <- "10X"
+```
+
+# subset same features from Early and Late datasets - DTP
+
+```{r}
+# DTP
+message("number features in each DTP object - pre filter")
+length(rownames(H3122.early.all))
+length(rownames(H3122.late.all))
+message("number of overlapping features")
+length(which(rownames(H3122.early.all) %in% rownames(H3122.early.all)))
+
+## get common features and subset each object to only keep these
+common.features <- rownames(H3122.early.all)[which(rownames(H3122.early.all) %in% rownames(H3122.late.all))]
+H3122.early.all.subset <- subset(H3122.early.all, features = common.features)
+H3122.late.all.subset <- subset(H3122.late.all, features = common.features)
+
+## confirm identical feature set in each object
+message("number features in each DTP object - post filter")
+length(rownames(H3122.early.all.subset))
+length(rownames(H3122.late.all.subset))
+length(rownames(H3122.early.all.subset)) == length(rownames(H3122.late.all.subset))
+
+remove(H3122.early.all)
+remove(H3122.late.all)
+```
+
+# subset same features from Early and Late datasets - invivo
+
+```{r}
+# invivo
+message("number features in each invivo object - pre filter")
+length(rownames(H3122.early.invivo))
+length(rownames(H3122.late.invivo))
+message("number of overlapping features")
+length(which(rownames(H3122.early.invivo) %in% rownames(H3122.late.invivo)))
+
+## get common features and subset each object to only keep these
+common.features <- rownames(H3122.early.invivo)[which(rownames(H3122.early.invivo) %in% rownames(H3122.late.invivo))]
+H3122.early.invivo.subset <- subset(H3122.early.invivo, features = common.features)
+H3122.late.invivo.subset <- subset(H3122.late.invivo, features = common.features)
+
+## confirm identical feature set in each object
+message("number features in each invivo object - post filter")
+length(rownames(H3122.early.invivo.subset))
+length(rownames(H3122.late.invivo.subset))
+length(rownames(H3122.early.invivo.subset)) == length(rownames(H3122.late.invivo.subset))
+
+```
+
+## setup lists of objects for integration
+
+```{r}
+invivo.obj <- list(H3122.early.invivo.subset, H3122.late.invivo.subset)
+dtp.obj <- list(H3122.early.all.subset, H3122.late.all.subset)
+```
+
+#-------------------------------- \# Harmony integration - DTP
+#--------------------------------
+
+## Merge datasets - check initial batch effect
+
+```{r}
+all.combined <- merge(x = H3122.early.all.subset, y = H3122.late.all.subset, project = "HarmonyIntegration")
+all.combined <- NormalizeData(all.combined)
+all.combined <- FindVariableFeatures(all.combined, selection.method = "vst", nfeatures = 3000)
+all.combined <- ScaleData(all.combined, verbose = FALSE)
+all.combined <- RunPCA(all.combined, npcs = 30, verbose = FALSE)
+all.combined <- RunUMAP(all.combined, reduction = "pca", dims = 1:30)
+all.combined <- FindNeighbors(all.combined, reduction = "pca", dims = 1:30)
+all.combined <- FindClusters(all.combined, resolution = seq(0.1,0.5,0.1))
+
+DimPlot(all.combined, reduction = "umap", group.by = "orig.ident")
+ggsave("Dimplot_ALL_merge_normalise.pdf")
+```
+
+## Standard harmony integration workflow
+
+```{r}
+all.combined <- merge(x = H3122.early.all.subset, y = H3122.late.all.subset, project = "HarmonyIntegration")
+all.combined <- JoinLayers(all.combined, assay = "RNA")
+all.combined <- NormalizeData(all.combined)
+all.combined <- FindVariableFeatures(all.combined, selection.method = "vst", nfeatures = 3000)
+all.combined <- ScaleData(all.combined, verbose = FALSE)
+all.combined <- RunPCA(all.combined, npcs = 30, verbose = FALSE)
+
+# Run Harmony integration
+all.combined <- RunHarmony(
+  object = all.combined, 
+  group.by.vars = c('orig.ident'), # the metadata variable that defines batch
+  reduction.use = 'pca',
+  assay.use = "RNA",
+  project.dim = FALSE
+)
+```
+
+## Replace the default embedding with Harmony-corrected one for downstream steps
+
+```{r}
+all.combined <- RunUMAP(all.combined, reduction = "harmony", dims = 1:30)
+all.combined <- FindNeighbors(all.combined, reduction = "harmony", dims = 1:30)
+all.combined <- FindClusters(all.combined, resolution = seq(0.1,0.5,0.1))
+```
+
+## Visualize integration
+
+```{r}
+DimPlot(all.combined, reduction = "umap", group.by = "orig.ident")
+DimPlot(all.combined, reduction = "umap", group.by = "seurat_clusters")
+DimPlot(all.combined, reduction = "umap", group.by = "treatment")
+DimPlot(all.combined, reduction = "umap", group.by = "condition")
+```
+
+## markers of each cluster
+
+```{r}
+all.combined.joined <- JoinLayers(all.combined, assay = "RNA")
+remove(all.combined)
+Idents(all.combined.joined) <- "orig.ident"
+all.combined.joined.sample.markers <- FindAllMarkers(all.combined.joined)
+all.combined.joined.sample.markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1) %>%
+    slice_head(n = 50) %>%
+    ungroup() -> top10
+DoHeatmap(all.combined.joined, features = top10$gene, group.by = "orig.ident", assay = "RNA", slot = "data") + NoLegend()
+```
+
+#-------------------------------- \# Harmony integration - invivo
+#--------------------------------
+
+```{r}
+# Merge datasets
+combined <- merge(H3122.early.invivo, y = H3122.late.invivo, project = "HarmonyIntegration")
+
+# Standard preprocessing
+combined <- NormalizeData(combined)
+combined <- FindVariableFeatures(combined, selection.method = "vst", nfeatures = 3000)
+combined <- ScaleData(combined, verbose = FALSE)
+combined <- RunPCA(combined, npcs = 30, verbose = FALSE)
+
+# Run Harmony integration
+RunHarmony()
+
+combined <- RunHarmony(
+  object = combined,
+  group.by.vars = c('orig.ident','batch'), # the metadata variable that defines batch
+  reduction.use = 'pca',
+  assay.use = "RNA",
+  project.dim = FALSE
+)
+
+# Replace the default embedding with Harmony-corrected one for downstream steps
+combined <- RunUMAP(combined, reduction = "harmony", dims = 1:30)
+combined <- FindNeighbors(combined, reduction = "harmony", dims = 1:30)
+combined <- FindClusters(combined, resolution = seq(0.1,2,0.1))
+```
+
+## Visualize integration
+
+```{r}
+DimPlot(combined, reduction = "umap", group.by = "orig.ident")
+DimPlot(combined, reduction = "umap", group.by = "seurat_clusters")
+DimPlot(combined, reduction = "umap", group.by = "treatment")
+DimPlot(combined, reduction = "umap", group.by = "condition")
+```
+
+#-------------------------------- \# Seurat integration - v5 integrative
+analysis - DTP #-------------------------------- See vignette here
+`https://satijalab.org/seurat/articles/seurat5_integration`
+
+## Merge and normalise datasets as independent layers
+
+```{r}
+combined.v5 <- merge(H3122.early.all.subset, y = H3122.late.all.subset, project = "SeuratV5Integration")
+combined.v5$combined.treatment <- ifelse(is.na(combined.v5$treatment), combined.v5$condition, combined.v5$treatment)
+combined.v5 <- NormalizeData(combined.v5)
+combined.v5 <- FindVariableFeatures(combined.v5)
+combined.v5 <- ScaleData(combined.v5)
+combined.v5 <- RunPCA(combined.v5)
+```
+
+## run DR
+
+```{r}
+combined.v5 <- FindNeighbors(combined.v5, dims = 1:30, reduction = "pca")
+combined.v5 <- FindClusters(combined.v5, resolution = 2, cluster.name = "unintegrated_clusters")
+combined.v5 <- RunUMAP(combined.v5, dims = 1:30, reduction = "pca", reduction.name = "umap.unintegrated")
+```
+
+## visualize by batch
+
+```{r}
+DimPlot(combined.v5, reduction = "umap.unintegrated", group.by = c("orig.ident"))
+```
+
+## integrate using different methods
+
+NB. not using scVI here but this is also supported - see vignette
+
+```{r}
+combined.v5 <- IntegrateLayers(
+  object = combined.v5, method = CCAIntegration,
+  orig.reduction = "pca", new.reduction = "integrated.cca",
+  verbose = FALSE
+)
+#combined.v5 <- IntegrateLayers(
+#  object = combined.v5, method = RPCAIntegration,
+#  orig.reduction = "pca", new.reduction = "integrated.rpca",
+#  verbose = FALSE
+#)
+combined.v5 <- IntegrateLayers(
+  object = combined.v5, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+combined.v5 <- IntegrateLayers(
+  object = combined.v5, method = JointPCAIntegration,
+  new.reduction = "integrated.jpca",
+  verbose = FALSE
+)
+```
+
+```{r}
+combined.v5 <- FindNeighbors(combined.v5, reduction = "integrated.cca", dims = 1:30)
+combined.v5 <- FindClusters(combined.v5, resolution = 2, cluster.name = "cca_clusters")
+combined.v5 <- RunUMAP(combined.v5, reduction = "integrated.cca", dims = 1:30, reduction.name = "umap.cca")
+
+p1 <- DimPlot(
+  combined.v5,
+  reduction = "umap.cca",
+  group.by = c("orig.ident", "cca_clusters", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+
+p1
+```
+```{r}
+qsave(combined.v5, "./results/integrated_early_late_H3122.qs")
+```
+
+
+```{r, fig.width=10, fig.height=8}
+p1 <- DimPlot(
+  combined.v5,
+  reduction = "umap.cca",
+  group.by = "combined.treatment",
+  split.by="combined.treatment",
+  combine = FALSE, label.size = 2
+)
+
+p1
+```
+
+
+```{r}
+combined.v5 <- FindNeighbors(combined.v5, reduction = "harmony", dims = 1:30)
+combined.v5 <- FindClusters(combined.v5, resolution = 2, cluster.name = "harmony_clusters")
+combined.v5 <- RunUMAP(combined.v5, reduction = "harmony", dims = 1:30, reduction.name = "umap.harmony")
+p2 <- DimPlot(
+  combined.v5,
+  reduction = "umap.harmony",
+  group.by = c("orig.ident", "harmony_clusters"),
+  combine = FALSE, label.size = 2
+)
+p2
+```
+
+```{r}
+combined.v5 <- FindNeighbors(combined.v5, reduction = "integrated.rpca", dims = 1:30)
+combined.v5 <- FindClusters(combined.v5, resolution = 2, cluster.name = "rpca_clusters")
+combined.v5 <- RunUMAP(combined.v5, reduction = "integrated.rpca", dims = 1:30, reduction.name = "umap.rpca")
+
+p3 <- DimPlot(
+  combined.v5,
+  reduction = "umap.rpca",
+  group.by = c("orig.ident", "rpca_clusters"),
+  combine = FALSE, label.size = 2
+)
+
+p3
+```
+
+```{r}
+combined.v5 <- FindNeighbors(combined.v5, reduction = "integrated.jpca", dims = 1:30)
+combined.v5 <- FindClusters(combined.v5, resolution = 2, cluster.name = "jpca_clusters")
+combined.v5 <- RunUMAP(combined.v5, reduction = "integrated.jpca", dims = 1:30, reduction.name = "umap.jpca")
+
+p4 <- DimPlot(
+  combined.v5,
+  reduction = "umap.jpca",
+  group.by = c("orig.ident", "jpca_clusters", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+
+p4
+```
+```{r}
+DimPlot(
+  combined.v5,
+  reduction = "umap.jpca",
+  group.by = c("orig.ident", "jpca_clusters", "combined.treatment"),
+  combine = FALSE, label.size = 2, shuffle=T
+)
+```
+
+```{r}
+patchwork::wrap_plots(c(p1, p2, p3, p4), ncol = 4, byrow = F)
+
+```
+
+#-------------------------------- \# Seurat integration - v5 integrative
+analysis - in vivo #-------------------------------- See vignette here
+`https://satijalab.org/seurat/articles/seurat5_integration`
+
+## Merge and normalise datasets as independent layers
+
+```{r}
+combined.v5.invivo <- merge(H3122.early.invivo.subset, y = H3122.late.invivo.subset, project = "SeuratV5Integration")
+combined.v5.invivo$combined.treatment <- ifelse(is.na(combined.v5.invivo$treatment), combined.v5.invivo$condition, combined.v5.invivo$treatment)
+combined.v5.invivo <- NormalizeData(combined.v5.invivo)
+combined.v5.invivo <- FindVariableFeatures(combined.v5.invivo)
+combined.v5.invivo <- ScaleData(combined.v5.invivo)
+combined.v5.invivo <- RunPCA(combined.v5.invivo)
+```
+
+## run DR
+
+```{r}
+combined.v5.invivo <- FindNeighbors(combined.v5.invivo, dims = 1:30, reduction = "pca")
+combined.v5.invivo <- FindClusters(combined.v5.invivo, resolution = 2, cluster.name = "unintegrated_clusters")
+combined.v5.invivo <- RunUMAP(combined.v5.invivo, dims = 1:30, reduction = "pca", reduction.name = "umap.unintegrated")
+```
+
+## visualize by batch
+
+```{r}
+DimPlot(combined.v5.invivo, reduction = "umap.unintegrated", group.by = c("orig.ident"))
+```
+
+## integrate using different methods
+
+NB. not using scVI here but this is also supported - see vignette
+
+```{r}
+combined.v5.invivo <- IntegrateLayers(
+  object = combined.v5.invivo, method = CCAIntegration,
+  orig.reduction = "pca", new.reduction = "integrated.cca",
+  verbose = FALSE
+)
+combined.v5.invivo <- IntegrateLayers(
+  object = combined.v5.invivo, method = RPCAIntegration,
+  orig.reduction = "pca", new.reduction = "integrated.rpca",
+  verbose = FALSE
+)
+combined.v5.invivo <- IntegrateLayers(
+  object = combined.v5.invivo, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+combined.v5.invivo <- IntegrateLayers(
+  object = combined.v5.invivo, method = JointPCAIntegration,
+  new.reduction = "integrated.jpca",
+  verbose = FALSE
+)
+```
+
+```{r}
+combined.v5.invivo <- FindNeighbors(combined.v5.invivo, reduction = "integrated.cca", dims = 1:30)
+combined.v5.invivo <- FindClusters(combined.v5.invivo, resolution = 2, cluster.name = "cca_clusters")
+combined.v5.invivo <- RunUMAP(combined.v5.invivo, reduction = "integrated.cca", dims = 1:30, reduction.name = "umap.cca")
+
+p1 <- DimPlot(
+  combined.v5.invivo,
+  reduction = "umap.cca",
+  group.by = c("orig.ident", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+
+p1
+```
+
+```{r}
+combined.v5.invivo <- FindNeighbors(combined.v5.invivo, reduction = "harmony", dims = 1:30)
+combined.v5.invivo <- FindClusters(combined.v5.invivo, resolution = 2, cluster.name = "harmony_clusters")
+combined.v5.invivo <- RunUMAP(combined.v5.invivo, reduction = "harmony", dims = 1:30, reduction.name = "umap.harmony")
+
+p2 <- DimPlot(
+  combined.v5.invivo,
+  reduction = "umap.harmony",
+  group.by = c("orig.ident", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+p2
+```
+
+```{r}
+combined.v5.invivo <- FindNeighbors(combined.v5.invivo, reduction = "integrated.rpca", dims = 1:30)
+combined.v5.invivo <- FindClusters(combined.v5.invivo, resolution = 2, cluster.name = "rpca_clusters")
+combined.v5.invivo <- RunUMAP(combined.v5.invivo, reduction = "integrated.rpca", dims = 1:30, reduction.name = "umap.rpca")
+
+p3 <- DimPlot(
+  combined.v5.invivo,
+  reduction = "umap.rpca",
+  group.by = c("orig.ident", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+
+p3
+```
+
+```{r}
+combined.v5.invivo <- FindNeighbors(combined.v5.invivo, reduction = "integrated.jpca", dims = 1:30)
+combined.v5.invivo <- FindClusters(combined.v5.invivo, resolution = 2, cluster.name = "jpca_clusters")
+combined.v5.invivo <- RunUMAP(combined.v5.invivo, reduction = "integrated.jpca", dims = 1:30, reduction.name = "umap.jpca")
+
+p4 <- DimPlot(
+  combined.v5.invivo,
+  reduction = "umap.jpca",
+  group.by = c("orig.ident", "combined.treatment"),
+  combine = FALSE, label.size = 2
+)
+
+p4
+```
+
+```{r}
+patchwork::wrap_plots(c(p1, p2, p3, p4), ncol = 4, byrow = F)
+
+```

@@ -1,0 +1,553 @@
+---
+title: "DV01 barcode-seq reanalysis"
+output: html_notebook
+---
+
+#----------- Notes
+
+
+Data was analyzed with BARtab, incl. clustering unmapped reads.  
+
+#----------- Setup
+
+## Import libs
+```{r}
+library(tidyverse)
+library(ggbeeswarm)
+library(bartools)
+```
+
+## setup output directories
+```{r}
+# results contains tables of raw and processed counts and other tabular output
+results.dir <- file.path(getwd(), "results/")
+dir.create(results.dir, showWarnings = F)
+
+# plots contains data visualisations
+plot.dir <- file.path(getwd(), "plots/")
+dir.create(plot.dir, showWarnings = F)
+```
+
+#----------- Data import and QC
+
+## import dataset
+BARtab was previously run on all datasets
+```{r}
+samplesheet <- read.csv("Samplesheet_DV01_BarcodeSeq.csv", header = T)
+
+samplesheet$files <-
+  gsub(
+    "barcodeseq/counts/",
+    "barcodeseq_reanalysis/preprocessed_data/counts/",
+    samplesheet$files
+  )
+
+samplesheet$files <-
+  gsub(
+    "preprocessed/counts/",
+    "/dawson_genomics/Projects/pfizer_lung_cancer/DV01/preprocessed_data/barcodeseq_reanalysis/preprocessed_data/counts/",
+    samplesheet$files
+  )
+
+samplesheet
+```
+
+## reorg samplesheet
+```{r}
+samplesheet <- samplesheet %>%
+  arrange(CellLine, Cells, Mouse)
+
+rownames(samplesheet) <- samplesheet$Sample
+```
+
+## import count data and metadata into a DGEList object
+```{r}
+dge <- edgeR::readDGE(files = samplesheet, group = samplesheet$Run, labels = samplesheet$Sample, header = T)
+dim(dge)
+```
+
+## plot bartab QC
+```{r fig.height=11, fig.width=5}
+plotBARtabFilterQC("/dawson_genomics/Projects/pfizer_lung_cancer/DV01/preprocessed_data/barcodeseq_reanalysis/preprocessed_data/")
+ggsave("./plots_DV/BARtabFilterQC.pdf", width = 6)
+plotBARtabMapQC("/dawson_genomics/Projects/pfizer_lung_cancer/DV01/preprocessed_data/barcodeseq_reanalysis/preprocessed_data/")
+ggsave("./plots_DV/BARtabMapQC.pdf", width = 6)
+```
+
+## Include unmapped barcodes
+```{r}
+# add column to samplesheet with location of starcode results by replacing
+# part of the path and filename from the path to the mapped counts files
+samplesheet$files_unmapped <-
+  gsub(
+    pattern = "_rawcounts.txt",
+    replacement = "_unmapped_starcode.tsv",
+    x = gsub(
+      pattern = "counts/",
+      replacement = "starcode/",
+      x = samplesheet$files
+    )
+  )
+
+# create a DGE object with clustered unmapped barcodes,
+# same way as dge object with mapped barcode counts
+samplesheet$files <- samplesheet$files_unmapped
+dge_unmapped <-
+  edgeR::readDGE(
+    files = samplesheet,
+    group = samplesheet$Run,
+    labels = samplesheet$Sample,
+    header = F
+  )
+
+# the resulting DGE object will have a lot of barcodes, 
+# many with just 1 read in 1 sample
+dim(dge_unmapped)
+```
+
+## Remove all barcodes that do not follow 43 basepairs of GFP V2 pattern.
+```{r}
+dge_unmapped_gfp_pattern <-
+  dge_unmapped[grepl(pattern = "(..[CG][AT][CG]..[AT][CG][AT]){4}..[CG]",
+                     x = rownames(dge_unmapped)),]
+
+# this will remove maybe 30-40% of barcodes
+dim(dge_unmapped_gfp_pattern)
+```
+
+## check most abundant unmapped barcodes
+```{r}
+head(rowSums(dge_unmapped_gfp_pattern$counts)[order(rowSums(dge_unmapped_gfp_pattern$counts), decreasing = T)], n=30)
+```
+A lot of H358 samples have a lot of counts from a barcode that does not match the GFP V2 pattern. 
+
+## Join mapped and unmapped
+```{r}
+dge_unmapped_gfp_pattern <- dge_unmapped_gfp_pattern[,colnames(dge)]
+dge_combined <- rbind(dge_unmapped_gfp_pattern, dge)
+```
+
+## reorder samples
+```{r}
+sample_order <- dge_combined$samples %>%
+  arrange(CellLine, Cells, Mouse) %>%
+  pull(Sample)
+
+dge_combined <- dge_combined[,sample_order]
+```
+
+## Filter mapped samples using absolute or relative abundance thresholds. 
+```{r fig.width=7, fig.height=8}
+thresholdCounts(dge, type = "absolute", threshold = 1, minSamples = 1, plot = T, group = "Mouse") + coord_flip()
+ggsave("./plots_DV/thresholdBarcodes_group_1.pdf")
+
+thresholdCounts(dge, type = "absolute", threshold = 50, minSamples = 2, plot = T, group = "Mouse") + coord_flip()
+ggsave("plots_DV/thresholdBarcodes_group_2.pdf")
+```
+
+## threshold combined dataset
+```{r}
+dge_combined <- thresholdCounts(
+  dge_combined,
+  type = "absolute",
+  threshold = 10,
+  minSamples = 2,
+  plot = F
+)
+
+thresholdCounts(
+  dge_combined,
+  type = "absolute",
+  threshold = 10,
+  minSamples = 2,
+  plot = T
+)
+ggsave("plots_DV/thresholdBarcodes_combined_dataset_thresh10-2.pdf")
+```
+
+## plot read counts
+```{r fig.height=8, fig.width=5}
+plotReadCounts(dge_combined, group = "Mouse")
+ggsave("plots_DV/filtered_read_counts_combined_dataset.pdf")
+```
+
+#----------- Sample filtering
+
+## calc technical replicate correlations
+```{r}
+corrs <- calcReplicateCorr(dge_combined, group = "Group")
+corrs
+message("poor corrs")
+corrs[which(corrs < 0.9)]
+```
+
+## plot barcode correlation matrices
+```{r fig.height=6}
+plotBarcodeCorrelation(dge_combined, clustered = F, method = "pearson")
+ggsave("plots_DV/DV01_all_reps_pearson_corr.pdf")
+plotBarcodeCorrelation(dge_combined, clustered = T, method = "pearson")
+ggsave("plots_DV/DV01_all_reps_pearson_corr_clustered.pdf")
+```
+
+## examine strongest correlations for samples with low tech rep corrs
+```{r}
+corrs <- calcReplicateCorr(dge_combined, group = "Group")
+
+cormat <- stats::cor(x = dge_combined$counts, method = "pearson")
+
+cormat_low_cor <-
+  cormat[dge_combined$samples$Group %in% names(corrs[which(corrs < 0.9)]), ]
+
+low_cor <- apply(
+  cormat_low_cor,
+  FUN = function(x) {
+    i <- names(x[x == 1])
+    x <- x[x != 1]
+    k <- x[which(x == max(x), arr.ind = T)]
+    c(names(k), round(unname(k), 4))
+  },
+  MARGIN = 1
+)
+
+t(as.data.frame(low_cor))
+```
+
+Probable sample swaps in H358 M01 M04 PCR2. H3122 M24 M18 PCR2 samples have extremely low counts
+remove PCR2 samples from these groups also remove H358 T0 2e6 group
+```{r}
+dge_combined <- dge_combined[,-c(25,37,46,51,63,64)]
+```
+## repeat coors
+```{r}
+corrs <- calcReplicateCorr(dge_combined, group = "Group")
+corrs
+```
+
+Poor quality samples successfully removed. Now also remove samples with low read count (<1000 barcode reads). Also remove negative control samples
+
+## remove samples have under 1k reads
+```{r}
+dge_combined <- dge_combined[,colSums(dge_combined$counts) >= 1000]
+```
+## remove NEG samples
+```{r}
+dge_combined <- dge_combined[,dge_combined$samples$Cells != "NEG"]
+```
+
+## After removing so many samples, remove barcodes without any counts. 
+```{r}
+dge_combined <- dge_combined[rowSums(dge_combined$counts) > 0,]
+```
+
+## plot barcode correlation matrices post filtering
+```{r fig.height=6}
+plotBarcodeCorrelation(dge_combined, clustered = F, method = "pearson")
+ggsave("plots_DV/DV01_all_reps_pearson_corr_post-filter.pdf")
+plotBarcodeCorrelation(dge_combined, clustered = T, method = "pearson")
+ggsave("plots_DV/DV01_all_reps_pearson_corr_clustered_post-filter.pdf")
+```
+
+## save filtered dataset
+```{r}
+saveRDS(dge_combined, "results_DV/DV01_all_samples_combined_filtered_DGElist.rds")
+```
+
+## whole dataset bubbleplot
+```{r fig.height=8}
+plotBarcodeBubble(dge_combined, group="CellLine")
+ggsave("plots_DV/DV01_barcodeBubbleplot_all_reps_post-filter.pdf")
+```
+
+## subset individual cell lines
+```{r}
+dge_combined_h358 <- dge_combined[,grepl("H358", colnames(dge_combined))]
+dge_combined_h3122 <- dge_combined[,grepl("H3122", colnames(dge_combined))]
+dge_combined_h1792 <- dge_combined[,grepl("H1792", colnames(dge_combined))]
+```
+
+## Threshold counts for each cell line separately 
+Because they were all barcoded independently. This removes potential contamination by index hopping or sporadic cross-sample contamination. 
+```{r}
+dge_combined_h358 <- thresholdCounts(
+  dge_combined_h358,
+  type = "absolute",
+  threshold = 50,
+  minSamples = 2,
+  plot = F
+)
+dge_combined_h3122 <- thresholdCounts(
+  dge_combined_h3122,
+  type = "absolute",
+  threshold = 50,
+  minSamples = 2,
+  plot = F
+)
+dge_combined_h1792 <- thresholdCounts(
+  dge_combined_h1792,
+  type = "absolute",
+  threshold = 50,
+  minSamples = 2,
+  plot = F
+)
+```
+
+## collapse replicates for whole dataset and per cell line
+```{r}
+dge_collapsed <- bartools::collapseReplicates(
+  dge_combined,
+  group = "Group",
+  method = "mean"
+)
+dge_collapsed_h358 <- bartools::collapseReplicates(
+  dge_combined_h358,
+  group = "Group",
+  method = "mean"
+)
+dge_collapsed_h3122 <- bartools::collapseReplicates(
+  dge_combined_h3122,
+  group = "Group",
+  method = "mean"
+)
+dge_collapsed_h1792 <- bartools::collapseReplicates(
+  dge_combined_h1792,
+  group = "Group",
+  method = "mean"
+)
+```
+
+## save DGEList objects
+```{r}
+saveRDS(dge_collapsed_h358, "results_DV/H358_barcode_seq_counts_combined_collapsed.Rds")
+saveRDS(dge_collapsed_h3122, "results_DV/H3122_barcode_seq_counts_combined_collapsed.Rds")
+saveRDS(dge_collapsed_h1792, "results_DV/H1792_barcode_seq_counts_combined_collapsed.Rds")
+saveRDS(dge_collapsed, "results_DV/DV01_barcode_seq_counts_all_samples_combined_collapsed.Rds")
+```
+
+#----------- Visualisation
+
+## read in cell line datasets
+```{r}
+dge_collapsed_h358 <- readRDS("results_DV/H358_barcode_seq_counts_combined_collapsed.Rds")
+dge_collapsed_h3122 <- readRDS("results_DV/H3122_barcode_seq_counts_combined_collapsed.Rds")
+dge_collapsed_h1792 <- readRDS("results_DV/H1792_barcode_seq_counts_combined_collapsed.Rds")
+```
+
+## Ordered Bubbleplots - H3122
+```{r fig.height=7}
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h3122), 
+  displaySamples = c(colnames(dge_collapsed_h3122)[grepl("H3122-M", colnames(dge_collapsed_h3122))], "H3122-T0-1e6"),
+  proportionCutoff = 30,
+  labelBarcodes = T,
+  orderSample = "H3122-T0-1e6",
+  pseudoCount = T, 
+  filterCutoff = 0,
+  group = "Cells"
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H3122_ordered_bubble_unfiltered.pdf", height = 4, width = 8)
+
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h3122), 
+  displaySamples = c(colnames(dge_collapsed_h3122)[grepl("H3122-M", colnames(dge_collapsed_h3122))], "H3122-T0-1e6"),
+  proportionCutoff = 30,
+  labelBarcodes = T,
+  orderSample = "H3122-T0-1e6",
+  group = "Cells",
+  filterCutoff = 0.0005
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H3122_ordered_bubble_filtered.pdf", height = 4, width = 8)
+```
+
+## Ordered bubbleplots - H358
+```{r fig.height=7}
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h358), 
+  displaySamples = c(colnames(dge_collapsed_h358)[grepl("H358-M", colnames(dge_collapsed_h358))], "H358-T0-1e6"),
+  proportionCutoff = 70,
+  labelBarcodes = T,
+  orderSample = "H358-T0-1e6",
+  pseudoCount = T, 
+  filterCutoff = 0,
+  group = "Cells"
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H358_ordered_bubble_unfiltered.pdf", height = 4, width = 8)
+
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h358), 
+  displaySamples = c(colnames(dge_collapsed_h358)[grepl("H358-M", colnames(dge_collapsed_h358))], "H358-T0-1e6"),
+  proportionCutoff = 70,
+  labelBarcodes = T,
+  orderSample = "H358-T0-1e6",
+  group = "Cells",
+  filterCutoff = 0.01
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H358_ordered_bubble_filtered.pdf", height = 4, width = 8)
+
+
+```
+
+## Ordered bubbleplots - H1792
+```{r fig.height=5}
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h1792), 
+  displaySamples = c(colnames(dge_collapsed_h1792)[grepl("H1792-M", colnames(dge_collapsed_h1792))], "H1792-T0-1e6"),
+  proportionCutoff = 100,
+  labelBarcodes = T,
+  orderSample = "H1792-T0-1e6",
+  group = "Cells",
+  pseudoCount = T, 
+  filterCutoff = 0
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H1792_ordered_bubble_unfiltered.pdf", height = 4, width = 8)
+
+plotOrderedBubble(
+  normaliseCounts(dge_collapsed_h1792), 
+  displaySamples = c(colnames(dge_collapsed_h1792)[grepl("H1792-M", colnames(dge_collapsed_h1792))], "H1792-T0-1e6"),
+  proportionCutoff = 100,
+  labelBarcodes = T,
+  orderSample = "H1792-T0-1e6",
+  group = "Cells",
+  filterCutoff = 0.001
+) + theme(panel.grid.major.x = element_blank(), panel.grid.minor.x = element_blank())
+ggsave("plots_DV/H1792_ordered_bubble_filtered.pdf", height = 4, width = 8)
+```
+
+## Barcode correlation matrices
+```{r fig.height=3}
+# H3122
+plotBarcodeCorrelation(
+  dge_collapsed_h3122[, c(colnames(dge_collapsed_h3122)[grepl("H3122-M", colnames(dge_collapsed_h3122))], "H3122-T0-1e6"), ],
+  clustered = F,
+  method = "pearson",
+  upper = F
+)
+ggsave("plots_DV/H3122_pearson_corr_collapsed.pdf")
+
+# H358
+plotBarcodeCorrelation(
+  dge_collapsed_h358[, c(colnames(dge_collapsed_h358)[grepl("H358-M", colnames(dge_collapsed_h358))], "H358-T0-1e6"), ],
+  clustered = F,
+  method = "pearson",
+  upper = F
+)
+ggsave("plots_DV/H358_pearson_corr_collapsed.pdf")
+
+# H1792
+plotBarcodeCorrelation(
+  dge_collapsed_h1792[, c(colnames(dge_collapsed_h1792)[grepl("H1792-M", colnames(dge_collapsed_h1792))], "H1792-T0-1e6"), ],
+  clustered = F,
+  method = "pearson",
+  upper = F
+)
+ggsave("plots_DV/H1792_pearson_corr_collapsed.pdf")
+
+```
+## Function to plot number of barcodes per sample in top 95th percentile. 
+```{r}
+PlotDetectedBarcodesSample <- function(dge_collapsed, cell_line, percentile=0.95) {
+  bc_count_percentile <- merge(
+    plotDetectedBarcodes(dge_collapsed, percentile = percentile, plot = F),
+    dge_collapsed$samples,
+    by.x = "Sample",
+    by.y = "Group"
+  )
+  
+  bc_count_percentile <- bc_count_percentile %>%
+    dplyr::filter(grepl(paste0(cell_line, "-M"), Sample) |
+                    Sample == paste0(cell_line, "-T0-1e6")) %>%
+    group_by(Cells) %>%
+    mutate(Barcodes_mean = mean(NumBarcodes)) %>%
+    ungroup() %>%
+    dplyr::mutate(Cells_factor = factor(
+      Cells,
+      levels = c("T0", "2M", "5M"),
+      ordered = T
+    ))
+  
+  bc_count_percentile %>%
+    ggplot(aes(x = Cells_factor, fill = Cells)) +
+    geom_bar(
+      data = bc_count_percentile %>% select(Barcodes_mean, Cells, Cells_factor) %>% unique(),
+      aes(y = Barcodes_mean),
+      stat = "identity"
+    ) +
+    geom_text(aes(y = Barcodes_mean, label = Barcodes_mean), vjust = -2) +
+    geom_quasirandom(aes(y = NumBarcodes)) +
+    ylim(0, max(bc_count_percentile$NumBarcodes)*1.25) +
+    theme_bw() +
+    ggtitle(cell_line) +
+    theme(panel.grid = element_blank()) +
+    ylab("NumBarcodes")
+}
+```
+
+## detected barcodes in 90th percentile
+```{r fig.height=4, fig.width=4}
+PlotDetectedBarcodesSample(dge_collapsed_h3122, "H3122", percentile = 0.90)
+ggsave("plots_DV/DV01_H3122_barcodes_90p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h358, "H358", percentile = 0.90)
+ggsave("plots_DV/DV01_H358_barcodes_90p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h1792, "H1792", percentile = 0.90)
+ggsave("plots_DV/DV01_H1792_barcodes_90p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h1792, "H1792", percentile = 0.90) + scale_y_log10()
+ggsave("plots_DV/DV01_H1792_barcodes_90p_log10.pdf")
+
+```
+
+## detected barcodes in 95th percentile
+```{r fig.height=4, fig.width=4}
+PlotDetectedBarcodesSample(dge_collapsed_h3122, "H3122", percentile = 0.95)
+ggsave("plots_DV/DV01_H3122_barcodes_95p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h358, "H358", percentile = 0.95)
+ggsave("plots_DV/DV01_H358_barcodes_95p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h1792, "H1792", percentile = 0.95)
+ggsave("plots_DV/DV01_H1792_barcodes_95p.pdf")
+PlotDetectedBarcodesSample(dge_collapsed_h1792, "H1792", percentile = 0.95) + scale_y_log10()
+ggsave("plots_DV/DV01_H1792_barcodes_95p_log10.pdf")
+
+```
+
+## most abundant barcodes in tumors for each cell line
+```{r}
+H3122.dominant <- getDominantBarcodes(dge_collapsed_h3122, threshold = 0.01) # all bc over 1% freq
+H358.dominant <- getDominantBarcodes(dge_collapsed_h358, threshold = 0.05) # all bc over 5% freq
+H1792.dominant <- getDominantBarcodes(dge_collapsed_h1792, threshold = 0.01) # all bc over 5% freq
+
+dom.bc <- list(H3122 = H3122.dominant,
+     H358 = H358.dominant,
+     H1792 = H1792.dominant)
+saveRDS(dom.bc, "results_DV/dom.bc.rds")
+```
+
+## get percentile barcodes
+```{r}
+H3122.90p <- bartools::calcPercentileBarcodes(dge_collapsed_h3122, percentile = 0.9)
+write.table(H3122.90p$NumBarcodes, "./results_DV/H3122.90th.percentile.numbarcodes.txt", row.names = F, quote = F)
+H358.90p <- bartools::calcPercentileBarcodes(dge_collapsed_h358, percentile = 0.9)
+write.table(H358.90p$NumBarcodes, "./results_DV/H358.90th.percentile.numbarcodes.txt", row.names = F, quote = F)
+```
+
+## plot number of barcodes above dominance threshold per cell line
+```{r}
+H3122.dominant <- getDominantBarcodes(dge_collapsed_h3122, threshold = 0.01) # all bc over 1% freq
+H358.dominant <- getDominantBarcodes(dge_collapsed_h358, threshold = 0.01) # all bc over 1% freq
+H1792.dominant <- getDominantBarcodes(dge_collapsed_h1792, threshold = 0.01) # all bc over 1% freq
+
+dom.bc <- list(H3122 = H3122.dominant,
+     H358 = H358.dominant,
+     H1792 = H1792.dominant)
+saveRDS(dom.bc, "results_DV/dom.bc.1pct_all.rds")
+
+#dom.bc.count <- 
+  
+lengths(dom.bc$H3122)
+lengths(dom.bc$H358)
+lengths(dom.bc$H1792)
+
+```
+
+#----------- Session Info
+```{r}
+sessionInfo()
+```
+

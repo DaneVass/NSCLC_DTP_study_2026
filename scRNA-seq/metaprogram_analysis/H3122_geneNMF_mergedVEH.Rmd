@@ -1,0 +1,295 @@
+---
+title: "RunGeneNMF"
+output: html_document
+---
+
+```{r}
+library(qs)
+library(GeneNMF)
+library(Seurat)
+library(ggplot2)
+library(UCell)
+library(patchwork)
+library(tidyr)
+library(dplyr)
+library(RColorBrewer)
+library(viridis)
+
+H3122.integrated <- qread("./results/integrated_early_late_H3122_postprocessed.qs")
+H3122.integrated <- JoinLayers(H3122.integrated)
+H3122.integrated$treat <- ifelse(H3122.integrated$treatment.group %in% c("L-VEH", "E-VEH"), "VEH", H3122.integrated$treatment.group)
+H3122.integrated <- subset(H3122.integrated, treat %in% c("E-invivoT0","E-DTP", "L-DTP", "DH", "VEH"))
+n_modules <- 20
+#H358.integrated.NMF <- runNMF(H358.integrated, k=5)
+H3122.normalized <- NormalizeData(H3122.integrated, normalization.method = "RC")
+```
+
+### Meta programs discovery
+```{r}
+H3122.integrated.split <- SplitObject(H3122.normalized, split.by = "treat")
+H3122.integrated.geneNMF.programs <- multiNMF(H3122.integrated.split, k=4:9, assay="RNA", slot="data", center=T, scale=T, max.exp=10)
+```
+
+```{r}
+H3122.geneNMF.metaprograms <- getMetaPrograms(H3122.integrated.geneNMF.programs,
+                                        metric = "cosine",
+                                        specificity.weight = 5,
+                                        weight.explained = 0.5,
+                                        nMP=n_modules)
+```
+
+## Plot similarity matrix of MPs
+```{r, fig.height=8, fig.width=8}
+plotMetaPrograms(H3122.geneNMF.metaprograms,
+                       similarity.cutoff = c(0.1,1))
+
+MP_heatmap <- plotMetaPrograms(H3122.geneNMF.metaprograms,
+                       palette=viridis(100, option = "H", direction = 1),
+                       #annotation_colors = anno_colors,
+                       similarity.cutoff = c(0,1)) + scale_fill_identity()
+MP_heatmap
+```
+
+```{r}
+H3122.geneNMF.metaprograms$metaprograms.metrics
+```
+
+## Map MP genes to pathways
+```{r}
+library(msigdbr)
+library(fgsea)
+
+top_p <- lapply(H3122.geneNMF.metaprograms$metaprograms.genes, function(program) {
+  runGSEA(program, universe=rownames(H3122.normalized), category = "C5", subcategory = "GO:BP")
+})
+
+custom.dbs <- c(gmtPathways("./c2_reactome.gmt"), gmtPathways("./c2_kegg_legacy.gmt"), gmtPathways("./c2_kegg_medicus.gmt"))
+kegg_reactome_top <- lapply(H3122.geneNMF.metaprograms$metaprograms.genes, function(program) {
+  runGSEA(program, universe=rownames(H3122.normalized), custom.db=custom.dbs)
+})
+
+# Output hallmarks to file
+df <- do.call(rbind.data.frame, top_p)
+rnames <- rownames(df)
+out.df <- as.data.frame(df)[c("pathway", "padj", "foldEnrichment")]
+rownames(out.df) <- rnames
+write.csv(out.df, paste("./results/hallmark_VEH_Merged_", n_modules,".txt", sep=""))
+
+# Output reactome+kegg to file
+df <- do.call(rbind.data.frame, kegg_reactome_top)
+rnames <- rownames(df)
+out.df <- as.data.frame(df)[c("pathway", "padj", "foldEnrichment")]
+rownames(out.df) <- rnames
+write.csv(out.df, paste("./results/kegg_reactome_VEH_Merged_", n_modules,".txt", sep=""))
+```
+
+```{r}
+# Function to create bubble plot for each element
+plot_fgsea_bubbles <- function(data, title) {
+  # Filter for significant pathways (padj < 0.05) and select top pathways
+  # Adjust the filtering criteria as needed
+  plot_data <- data %>%
+    filter(padj < 0.05) %>%
+    arrange(pval) %>%
+    head(20)  # Show top 20 pathways
+  
+  # Clean pathway names (remove GOBP_ prefix for readability)
+  plot_data$pathway <- gsub("GOBP_", "", plot_data$pathway)
+  plot_data$pathway <- gsub("_", " ", plot_data$pathway)
+  
+  # Create the bubble plot
+  p <- ggplot(plot_data, aes(x = foldEnrichment, y = reorder(pathway, -pval))) +
+    geom_point(aes(size = -log10(padj), color = foldEnrichment), alpha = 0.7) +
+    scale_size_continuous(name = "-log10(padj)", range = c(3, 12)) +
+  scale_color_gradient(
+      low = "lightpink", 
+      high = "darkred",
+      name = "Fold\nEnrichment"
+    ) +
+    labs(
+      title = title,
+      x = "Fold Enrichment",
+      y = "Pathway"
+    ) +
+    theme_bw() +
+    theme(
+      axis.text.y = element_text(size = 9),
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+      legend.position = "right"
+    )
+  
+  return(p)
+}
+
+pdf(paste("plots/pathways_perMP_VEH_Merged_", n_modules, ".pdf", sep=""), width=10, height=8)
+# Create plots for each element in the list
+plots <- list()
+for (name in names(top_p)) {
+  plots[[name]] <- plot_fgsea_bubbles(top_p[[name]], title = name)
+  print(plots[[name]])
+}
+dev.off()
+
+pdf(paste("plots/pathways_kegg_reactome_VEH_Merged_", n_modules, ".pdf",sep=""), width=10, height=8)
+# Create plots for each element in the list
+plots <- list()
+for (name in names(kegg_reactome_top)) {
+  plots[[name]] <- plot_fgsea_bubbles(kegg_reactome_top[[name]], title = name)
+  print(plots[[name]])
+}
+dev.off()
+```
+
+## Calculate each metaprogram's module score
+```{r}
+mp.genes <- H3122.geneNMF.metaprograms$metaprograms.genes
+seu <- AddModuleScore_UCell(H3122.normalized, features = mp.genes, ncores=4, name = "", force.gc = T, slot = "data")
+```
+
+```{r, fig.width=10, fig.height=7}
+VlnPlot(seu, features=names(mp.genes), group.by = "treat",
+        pt.size = 0, ncol=5)
+```
+
+## Run umap-based MPs
+```{r}
+matrix <- seu@meta.data[,names(mp.genes)]
+
+dimred <- as.matrix(matrix)
+
+colnames(dimred) <- paste0("MP_",seq(1, ncol(dimred)))
+#New dim reduction
+seu@reductions[["MPsignatures"]] <- new("DimReduc",
+                                         cell.embeddings = dimred,
+                                         assay.used = "RNA",
+                                         key = "MP_",
+                                         global = FALSE)
+seu <- RunUMAP(seu, reduction="MPsignatures", dims=1:length(seu@reductions[["MPsignatures"]]),
+               metric = "euclidean", reduction.name = "umap_MP")
+```
+
+
+```{r, fig.width=10, fig.height=8}
+dimplot_MP <- DimPlot(seu, reduction = "umap_MP", group.by = "treat") + theme(aspect.ratio = 1)
+dimplot_MP
+```
+
+## Export MP genes
+```{r}
+sink(paste(n_modules, "_MP_gene_list_VEH_merged.txt", sep=""))
+for (i in c(1:n_modules)){
+  print(H3122.geneNMF.metaprograms$metaprograms.genes[paste("MP", i, sep="")])
+}
+sink()
+```
+
+```{r}
+qsave(seu, paste("./results/H3122_integrated_withModules_VEH_merged_", n_modules, ".qs", sep=""))
+qsave(H3122.geneNMF.metaprograms, paste("./results/H3122_metaprograms_VEH_merged_", n_modules, ".qs", sep=""))
+```
+
+```{r}
+# For each combination of cancer type and MP
+calculate_mp_abundance <- function(observed, mp_size, total_programs_in_cancer, total_robust_programs) {
+  
+  # Hypergeometric test parameters
+  q <- observed  # observed MP-related programs in this cancer
+  m <- mp_size   # total MP-related programs across all cancers
+  n <- total_robust_programs - mp_size  # non-MP programs
+  k <- total_programs_in_cancer  # total programs in this cancer
+  
+  # Expected abundance
+  expected <- (mp_size * total_programs_in_cancer) / total_robust_programs
+  
+  # Abundance score A
+  A <- log2(observed / expected)
+  
+  # Hypergeometric test (right-tail for enrichment)
+  # Use q-1 because phyper is P(X <= q), we want P(X >= q)
+  p_value <- phyper(q - 1, m, n, k, lower.tail = FALSE)
+  
+  return(list(
+    observed = observed,
+    expected = expected,
+    A = A,
+    p_value = p_value
+  ))
+}
+# Your matrix
+mp_matrix <- H3122.geneNMF.metaprograms$metaprograms.composition
+mp_sizes <- rowSums(mp_matrix)
+total_programs_per_cancer <- colSums(mp_matrix) 
+total_robust_programs <- sum(mp_matrix) 
+```
+
+```{r}
+# Calculate for all MP-cancer combinations
+results_list <- list()
+
+for (mp in rownames(mp_matrix)) {
+  for (cancer in colnames(mp_matrix)) {
+    
+    result <- calculate_mp_abundance(
+      observed = mp_matrix[mp, cancer],
+      mp_size = mp_sizes[mp],
+      total_programs_in_cancer = total_programs_per_cancer[cancer],
+      total_robust_programs = total_robust_programs
+    )
+    
+    results_list[[paste(mp, cancer, sep = "_")]] <- result
+  }
+}
+
+# Convert to data frame
+results_df <- do.call(rbind, lapply(names(results_list), function(x) {
+  data.frame(
+    MP = strsplit(x, "_")[[1]][1],
+    Cancer = strsplit(x, "_")[[1]][2],
+    observed = results_list[[x]]$observed,
+    expected = results_list[[x]]$expected,
+    A = results_list[[x]]$A,
+    p_value = results_list[[x]]$p_value
+  )
+}))
+
+# Apply Bonferroni correction
+num_tests <- nrow(results_df)
+results_df$adjusted_p_value <- pmin(results_df$p_value * num_tests, 1)
+```
+
+### Identify batch-specific genes using DGE 
+```{r}
+DefaultAssay(H3122.normalized) <- "RNA"
+
+# Select only VEH samples as these should be almost identical
+H3122.normalized.VEH <- subset(H3122.normalized, treat == "VEH")
+Idents(H3122.normalized.VEH) <- H3122.normalized.VEH$batch
+
+# If batch labels aren't exactly these, replace with your levels:
+levels(Idents(H3122.normalized.VEH))
+# e.g. "10x" and "ParseBio"
+
+tech_DE <- FindMarkers(
+  H3122.normalized.VEH,
+  ident.1 = "10X",
+  ident.2 = "parse",
+  slot = "data",
+  test.use = "wilcox",
+  logfc.threshold = 0,     # don't prefilter; we'll filter ourselves
+  min.pct = 0.05
+)
+
+tech_DE <- tech_DE %>%
+  tibble::rownames_to_column("gene") %>%
+  arrange(p_val_adj)
+
+# Technology-driven genes (tune thresholds)
+tech_genes_10x <- tech_DE %>% filter(p_val_adj < 0.05, avg_log2FC > 0.5)
+tech_genes_parse <- tech_DE %>% filter(p_val_adj < 0.05, avg_log2FC < -0.5)
+
+head(tech_genes_10x, 500)$gene
+head(tech_genes_parse, 500)$gene
+genes.to.remove <- c(head(tech_genes_10x, 500)$gene, head(tech_genes_parse, 500)$gene)
+```
+
+

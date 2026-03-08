@@ -1,0 +1,399 @@
+---
+title: "proximity_analysis"
+output: html_document
+---
+
+```{r}
+library(proxy)
+library(qs)
+library(Silhouette)
+library(Seurat)
+H358 <- qread("t0_H358_withDominant.qs")
+H3122 <- qread("t0_H3122_withDominant.qs")
+```
+### Rerun PCA and remap clusters
+```{r}
+set.seed(42)
+cells.use <- c(colnames(H358[,H358$dominance == "Disease"]),
+               colnames(H358[,H358$dominance == "T0"]),
+               sample(colnames(H358[,H358$dominance == "NA"]), 550))
+
+H358.downsampled <- subset(H358,cells = cells.use)
+H358.new <- RunPCA(H358.downsampled, features = VariableFeatures(object = H358.downsampled))
+H358.new <- FindNeighbors(H358.new, dims = 1:10, return.neighbor=TRUE)
+H358.new <- FindClusters(H358.new, resolution = 0.5)
+H358.new <- RunUMAP(H358.new, dims = 1:10)
+
+cells.use <- c(colnames(H3122[,H3122$dominance == "Disease"]),
+               colnames(H3122[,H3122$dominance == "T0"]),
+               sample(colnames(H3122[,H3122$dominance == "NA"]), 119))
+
+H3122.downsampled <- subset(H3122,cells = cells.use)
+H3122.new <- RunPCA(H3122.downsampled, features = VariableFeatures(object = H3122.downsampled))
+H3122.new <- FindNeighbors(H3122.new, dims = 1:10, return.neighbor=TRUE)
+H3122.new <- FindClusters(H3122.new, resolution = 0.5)
+H3122.new <- RunUMAP(H3122.new, dims = 1:10)
+```
+
+```{r}
+DimPlot(H358.new, group.by="integrated_snn_res.0.5", reduction="umap")
+
+DimPlot(H358.new, split.by="dominance", reduction="umap")
+
+
+DimPlot(H3122.new, group.by="integrated_snn_res.0.5", reduction="umap")
+
+DimPlot(H3122.new, split.by="dominance", reduction="umap")
+
+```
+## Manually curate the clusters 
+```{r}
+H358.new$dominance.new <- ifelse(H358.new$integrated_snn_res.0.5 %in% c(6,5,3), "Disease",
+                                 ifelse(!H358.new$integrated_snn_res.0.5 %in% c(6,5,3) & H358.new$dominance == "T0","T0", "NON"))
+H358.new <- subset(H358.new, ! (integrated_snn_res.0.5 %in% c(6,5,3) & dominance == "NON"))
+
+DimPlot(H358.new, group.by="integrated_snn_res.0.5", reduction="umap")
+
+DimPlot(H358.new, split.by="dominance.new", reduction="umap")
+```
+
+```{r}
+library(cluster)
+library(bluster)
+
+distance_matrix <- dist(Embeddings(H358.new[['pca']])[, 1:15])
+clusters <- H358.new$dominance.new
+silhouette <- silhouette(as.numeric(factor(clusters)), dist = distance_matrix)
+#silhouette.2 <- approxSilhouette(Embeddings(H358.new[['pca']])[, 1:15], clusters=as.numeric(factor(clusters)))
+H358.new$silhouette_score <- silhouette[,3]
+
+mean_silhouette_score <- mean(H358.new@meta.data$silhouette_score)
+
+p <- H358.new@meta.data %>%
+  mutate(barcode = rownames(.)) %>%
+  arrange(dominance.new,-silhouette_score) %>%
+  mutate(barcode = factor(barcode, levels = barcode)) %>%
+  ggplot() +
+  geom_col(aes(barcode, silhouette_score, fill = dominance.new), show.legend = FALSE) +
+  geom_hline(yintercept = mean_silhouette_score, color = 'red', linetype = 'dashed') +
+  scale_x_discrete(name = 'Cells') +
+  scale_y_continuous(name = 'Silhouette score') +
+  theme_bw() +
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+ggsave('plots/silhouette_plot_H358.png', p, height = 4, width = 8)
+
+distance_matrix <- dist(Embeddings(H3122.new[['pca']])[, 1:15])
+clusters <- H3122.new$dominance
+# 2 alternative approaches to calculating silhouette
+silhouette <- silhouette(as.numeric(factor(clusters)), dist = distance_matrix)
+#silhouette.2 <- approxSilhouette(Embeddings(H3122.new[['pca']])[, 1:15], clusters=as.numeric(factor(clusters)))
+H3122.new$silhouette_score <- silhouette[,3]
+
+
+mean_silhouette_score <- mean(H3122.new@meta.data$silhouette_score)
+
+p <- H3122.new@meta.data %>%
+  mutate(barcode = rownames(.)) %>%
+  arrange(dominance,-silhouette_score) %>%
+  mutate(barcode = factor(barcode, levels = barcode)) %>%
+  ggplot() +
+  geom_col(aes(barcode, silhouette_score, fill = dominance), show.legend = FALSE) +
+  geom_hline(yintercept = mean_silhouette_score, color = 'red', linetype = 'dashed') +
+  scale_x_discrete(name = 'Cells') +
+  scale_y_continuous(name = 'Silhouette score') +
+  theme_bw() +
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+ggsave('plots/silhouette_plot_H3122.png', p, height = 4, width = 8)
+```
+
+## Using sigclust
+```{r}
+#sigclust(Embeddings(H358.new[['pca']])[, 1:15], 1000, labflag=1, label=factor(H3122.new$dominance))
+```
+
+```{r}
+plot_distance_comparison <- function(group1, group2, group3, g1_name, g2_name, g3_name, plot_path){
+  plot_df <- data.frame(
+    distance = c(group1, group2, group3),
+    group = rep(c(g1_name,g2_name,g3_name), 
+                c(length(group1), length(group2), length(group3)))
+  )
+  print(plot_df)
+  # Plot
+  p1 <- ggplot(plot_df, aes(x = distance, fill = group)) +
+    geom_density(alpha = 0.5) +
+    theme_minimal() +
+    labs(title = "Within-Group Silhouette scores",
+         x = "Pairwise Distance",
+         y = "Density",
+         fill = "") +
+    scale_fill_manual(values = c(
+  setNames("#E41A1C", g1_name),
+  setNames("#377EB8", g2_name),
+  setNames("darkgreen", g3_name)
+))
+  
+
+  pdf(plot_path, width=8, height=6)
+  print(p1)
+  dev.off()
+  p1
+  return(plot_df)
+}
+dt <- plot_distance_comparison(H358.new$silhouette_score[H358.new$dominance.new == "Disease"], 
+                              H358.new$silhouette_score[H358.new$dominance.new == "T0"], 
+                              H358.new$silhouette_score[H358.new$dominance.new == "NON"],
+                         "Disease",
+                         "T0",
+                         "NA",
+                         "plots/silhouette_H358.pdf")
+
+dt <- plot_distance_comparison(H3122.new$silhouette_score[H3122.new$dominance == "Disease"], 
+                              H3122.new$silhouette_score[H3122.new$dominance == "T0"], 
+                              H3122.new$silhouette_score[H3122.new$dominance == "NA"],
+                         "Disease",
+                         "T0",
+                         "NA",
+                         "plots/silhouette_H3122.pdf")
+```
+
+```{r}
+h358.sil <- H358.new@meta.data %>%
+  mutate(barcode = rownames(.), dominance = dominance.new) %>%
+  arrange(dominance.new,-silhouette_score) %>%
+  dplyr::select(dominance, silhouette_score)
+h358.sil %>% ggplot(aes(x=dominance, y=silhouette_score, fill=dominance)) + geom_violin()+  stat_summary(fun.data = "mean_cl_boot", geom = "crossbar",
+               colour = "black", width = 0.2)
+h358.sil %>% write.csv("results/H358_lDTP_silhouette_scores.csv", quote=F)
+
+h3122.sil <- H3122.new@meta.data %>%
+  mutate(barcode = rownames(.)) %>%
+  arrange(dominance,-silhouette_score) %>%
+  dplyr::select(dominance, silhouette_score)
+h3122.sil %>% ggplot(aes(x=dominance, y=silhouette_score, fill=dominance)) + geom_violin() +  stat_summary(fun.data = "mean_cl_boot", geom = "crossbar",
+               colour = "black", width = 0.2)
+h3122.sil %>% write.csv("results/H3122_lDTP_silhouette_scores.csv", quote=F)
+```
+
+```{r}
+dis.358 <- h358.sil[h358.sil$dominance.new == "Disease",]$silhouette_score
+t0.358 <- h358.sil[h358.sil$dominance.new == "T0",]$silhouette_score
+na.358 <- h358.sil[h358.sil$dominance.new == "NON",]$silhouette_score
+ks.test(dis.358,
+        t0.358)
+t.test(dis.358, t0.358)
+
+ks.test(dis.358,
+        na.358)
+t.test(dis.358, na.358)
+
+ks.test(t0.358,
+        na.358)
+t.test(t0.358, na.358)
+
+kruskal.test(h358.sil$silhouette_score ~ h358.sil$dominance.new)
+pairwise.wilcox.test(h358.sil$silhouette_score, h358.sil$dominance.new, p.adjust.method = "BH")
+```
+```{r}
+dis.3122 <- h3122.sil[h3122.sil$dominance == "Disease",]$silhouette_score
+t0.3122 <- h3122.sil[h3122.sil$dominance == "T0",]$silhouette_score
+na.3122 <- h3122.sil[h3122.sil$dominance == "NA",]$silhouette_score
+ks.test(dis.3122,
+        t0.3122)
+t.test(dis.3122, t0.3122)
+
+ks.test(dis.3122,
+        na.3122)
+t.test(dis.3122, na.3122)
+
+ks.test(t0.3122,
+        na.3122)
+t.test(t0.3122, na.3122)
+
+kruskal.test(h3122.sil$silhouette_score ~ h3122.sil$dominance)
+pairwise.wilcox.test(h3122.sil$silhouette_score, h3122.sil$dominance, p.adjust.method = "BH")
+```
+
+### Run bootstrapping
+```{r}
+library(cluster)
+library(bluster)
+clusters <- H3122.new$dominance
+cluster_levels <- levels(factor(clusters))
+
+min_n <- min(table(clusters))  # or set manually
+B <- 1000
+emb <- Embeddings(H3122.new, "pca")[, 1:20]
+sil_results <- vector("list", B)
+
+for (b in seq_len(B)) {
+
+  sampled_cells <- unlist(lapply(cluster_levels, function(cl) {
+    cells <- names(clusters)[clusters == cl]
+    sample(cells, min_n, replace = TRUE)
+  }))
+
+  emb_b <- emb[sampled_cells, ]
+  cl_b  <- factor(clusters[sampled_cells])
+
+  d <- dist(emb_b)
+  sil <- silhouette(as.numeric(cl_b), d)
+
+  sil_results[[b]] <- data.frame(
+    cell = rownames(emb_b),
+    cluster = cl_b,
+    sil_width = sil[, "sil_width"],
+    bootstrap = b
+  )
+}
+sil_df <- bind_rows(sil_results)
+
+```
+
+```{r}
+cluster_boot <- sil_df %>%
+  group_by(bootstrap, cluster) %>%
+  summarise(
+    mean_sil = mean(sil_width),
+    median_sil = median(sil_width),
+    .groups = "drop"
+  )
+kruskal.test(mean_sil ~ cluster, data = cluster_boot)
+pairwise.wilcox.test(
+  cluster_boot$mean_sil,
+  cluster_boot$cluster,
+  p.adjust.method = "BH"
+)
+```
+
+```{r}
+library(ggplot2)
+
+# Create a data frame with dominance and mix_coeff
+
+plot_graphs <- function(plot_df){
+
+  library(ggplot2)
+  library(dplyr)
+  library(ggpubr)
+  library(ggridges)
+
+  # Remove infinite values for plotting
+  plot_df <- plot_df[!is.infinite(plot_df$silhouette_score), ]
+
+  # Ensure dominance is a factor
+  plot_df$dominance <- factor(plot_df$dominance)
+
+  # All pairwise comparisons
+  comparisons <- combn(levels(plot_df$dominance), 2, simplify = FALSE)
+
+  # Option 1: Violin plots with Wilcoxon rank-sum test annotations
+  p1 <- ggplot(plot_df, aes(x = dominance, y = silhouette_score, fill = dominance)) +
+    geom_violin(alpha = 0.7, trim = FALSE) +
+    geom_boxplot(width = 0.1, alpha = 0.5, outlier.shape = NA) +
+    stat_compare_means(
+      comparisons = comparisons,
+      method = "wilcox.test",
+      p.adjust.method = "BH",
+     label = "p.format"
+    ) +
+    theme_classic() +
+    labs(
+      title = "Mix Coefficient Distribution by Dominance Group",
+      x = "Dominance",
+      y = "Mix Coefficient"
+    ) +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      legend.position = "none"
+    )
+
+  print(p1)
+
+  # Option 2: Density plots (overlaid)
+  p2 <- ggplot(plot_df, aes(x = silhouette_score, fill = dominance, color = dominance)) +
+    geom_density(alpha = 0.3) +
+    theme_classic() +
+    labs(
+      title = "Mix Coefficient Distribution by Dominance Group",
+      x = "Mix Coefficient",
+      y = "Density"
+    )
+
+  print(p2)
+
+  # Option 3: Faceted histograms
+  p3 <- ggplot(plot_df, aes(x = silhouette_score, fill = dominance)) +
+    geom_histogram(bins = 30, alpha = 0.7) +
+    facet_wrap(~ dominance, scales = "free_y") +
+    theme_classic() +
+    labs(
+      title = "Mix Coefficient Distribution by Dominance Group",
+      x = "Mix Coefficient",
+      y = "Count"
+    )
+
+  print(p3)
+
+  # Option 4: Ridgeline plot
+  p4 <- ggplot(plot_df, aes(x = silhouette_score, y = dominance, fill = dominance)) +
+    geom_density_ridges(alpha = 0.7) +
+    theme_classic() +
+    labs(
+      title = "Mix Coefficient Distribution by Dominance Group",
+      x = "Mix Coefficient",
+      y = "Dominance"
+    ) 
+  print(p4)
+  p4 <- p4 +
+  stat_compare_means(
+    comparisons = comparisons,
+    method = "wilcox.test",
+    p.adjust.method = "BH",
+    label = "p.format",
+    label.x = max(plot_df$silhouette_score, na.rm = TRUE) * 0.95
+  )
+  print(p4)
+
+  # Summary statistics by group
+  summary_stats <- plot_df %>%
+    group_by(dominance) %>%
+    summarise(
+      n = n(),
+      mean = mean(silhouette_score, na.rm = TRUE),
+      median = median(silhouette_score, na.rm = TRUE),
+      sd = sd(silhouette_score, na.rm = TRUE),
+      min = min(silhouette_score, na.rm = TRUE),
+      max = max(silhouette_score, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  print(summary_stats)
+}
+```
+```{r}
+pdf("./plots/distrib_plots_H358.pdf", width=7, height=5)
+plot_graphs(h358.sil)
+dev.off()
+
+pdf("./plots/distrib_plots_H3122.pdf", width=7, height=5)
+plot_graphs(h3122.sil)
+dev.off()
+```
+
+```{r}
+plot_graphs(p)
+```
+

@@ -1,0 +1,140 @@
+---
+title: "metaprogram_score"
+output: html_document
+---
+
+```{r}
+library(qs)
+library(Seurat)
+source("./clusterEnrichment.R")
+n_modules<- 20 
+# Load in the seurat object containing the MP data
+H3122.dataset <- qread("./results/H3122_integrated_withModules_VEH_merged_20.qs")
+```
+
+```{r}
+H3122.geneNMF.metaprograms <- qread("./results/H3122_metaprograms_VEH_merged_20.qs")
+```
+
+```{r}
+H3122.geneNMF.metaprograms$metaprograms.genes.weights
+```
+
+```{r}
+meta <- H3122.dataset@meta.data
+score_cols <- paste("MP", 1:20, sep="")
+
+scores <- as.matrix(meta[, score_cols])
+cond   <- meta$treat
+
+enrich_tbl <- run_phyper_module_enrichment(scores, cond, top_quantile = 0.9)
+enrich_tbl$condition <- factor(enrich_tbl$condition, levels=c("E-invivoT0","VEH", "E-DTP", "L-DTP", "DH"))
+# look at significant hits
+subset(enrich_tbl, padj < 0.05)
+
+# Remove MPs with no pathways enriched MP10, MP11, MP18
+enrich_tbl.filtered<-enrich_tbl %>% filter(!metaprogram %in% c("MP11", "MP10", "MP18"))
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(forcats)
+library(tibble)
+
+# usage
+p1 <- plot_enrichment_heatmap(enrich_tbl.filtered, clamp = 3)
+p1
+```
+
+```{r}
+
+value_col = "log2_enrichment"
+sig_col = "padj"
+sig_breaks = c(0.05, 0.01, 0.001)
+clamp = 3
+  df <- enrich_tbl.filtered %>%
+    mutate(
+      # value to plot
+      value = .data[[value_col]],
+      value = pmax(pmin(value, clamp), -clamp),  # clamp to keep colors readable
+
+      # significance stars
+      sig = .data[[sig_col]],
+      stars = dplyr::case_when(
+        is.na(sig) ~ "",
+        sig < sig_breaks[3] ~ "***",
+        sig < sig_breaks[2] ~ "**",
+        sig < sig_breaks[1] ~ "*",
+        TRUE ~ ""
+      ),
+
+      # nicer ordering (optional)
+      metaprogram = as.factor(metaprogram),
+      condition   = as.factor(condition)
+    )
+
+  mat <- df %>%
+  dplyr::select(metaprogram, condition, value) %>%
+  pivot_wider(names_from = condition, values_from = value) %>%
+  column_to_rownames("metaprogram") %>%
+  as.matrix()
+  # Distance + clustering
+  mat[is.na(mat)] <- 0
+  mat[mat<0] <- 0
+  
+  sig <- df %>%
+  dplyr::select(metaprogram, condition, padj) %>%
+  pivot_wider(names_from = condition, values_from = padj) %>% 
+    column_to_rownames("metaprogram") %>%
+    as.matrix()
+  write.csv(mat, paste("./results/abundance_matrix_VEH_hypergeom_merged_",n_modules, ".csv",sep="" ), quote=F)
+```
+
+```{r}
+pval.mat <- df %>%
+  dplyr::select(metaprogram, condition, padj) %>% 
+  pivot_wider(names_from = condition, values_from = padj) %>%
+  column_to_rownames("metaprogram") %>%
+  as.matrix()
+
+pval.mat <- pval.mat < 0.05
+write.csv(pval.mat, paste("./results/abundance_matrix_VEH_hypergeom_pval_",n_modules, ".csv",sep="" ), quote=F)
+```
+
+```{r, fig.width=10, fig.height=8}
+DimPlot(H3122.dataset, group.by="treatment.group", reduction="umap.jpca")
+p1
+FeaturePlot(H3122.dataset, features=score_cols, reduction="umap.jpca") &#, min.cutoff = "q20", max.cutoff = "q80",raster=F) &
+  scale_color_viridis(option="B") &
+   theme(aspect.ratio = 1, axis.text=element_blank(), axis.ticks=element_blank())
+```
+
+```{r}
+FeaturePlot(H3122.dataset, features="SLPI", reduction="umap.jpca", min.cutoff = "q20", max.cutoff = "q80",raster=F) &
+  scale_color_viridis(option="B") &
+   theme(aspect.ratio = 1, axis.text=element_blank(), axis.ticks=element_blank())
+```
+
+```{r, fig.width=8, fig.height=8}
+pdf("./plots/top_weigthed_genes_perMP.pdf", width=10, height=8)
+print(DimPlot(H3122.dataset, group.by="treat", reduction="umap.jpca"))
+for (i in 1:20){
+  print(i)
+  mp.index <- paste("MP", i, sep="")[[1]]
+genes.mp.top <- names(tail(sort(H3122.geneNMF.metaprograms$metaprograms.genes.weights[[mp.index]])))
+print(FeaturePlot(H3122.dataset, genes.mp.top, reduction="umap.jpca", raster=T, min.cutoff = "q10", max.cutoff="q80"))
+}
+dev.off()
+```
+
+```{r, fig.width=8, fig.height=8}
+library(viridis)
+article.regs <- paste(c("PITX1", "FEV", "CHURC1", "THAP11", "CEBPB", 'PAX7', "FOXO1", "ERG", "CUX1", "NFIA", "SMAD1", "RUNX2", "MAF", "STAT6", "MEIS2", "TP73", "RFX3", "ELK3", "SOX6", "IKZF2", "ASCL1", "FOXJ1", "RFX3"), "_(+)_UCell", sep="")
+
+FeaturePlot(H3122.dataset, features = article.regs[1:11], reduction="umap.jpca", min.cutoff = "q10", max.cutoff = "q80") & scale_color_viridis(option="B")
+VlnPlot(H3122.dataset, features = article.regs[1:11], group.by="treatment.group")
+FeaturePlot(H3122.dataset, features = article.regs[12:23], reduction="umap.jpca", min.cutoff = "q10", max.cutoff = "q80") & scale_color_viridis(option="B")
+VlnPlot(H3122.dataset, features = article.regs[12:23], group.by="treatment.group")
+```

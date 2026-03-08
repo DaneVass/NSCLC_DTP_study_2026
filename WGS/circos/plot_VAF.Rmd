@@ -1,0 +1,268 @@
+---
+output: html_document
+title: "plot_VAF"
+---
+```{r}
+work.dir <- "/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/force_purity"
+```
+
+## Do for H358
+```{r}
+library(tidyverse)
+
+library(scales)
+library(viridis)
+vcf_file <- file.path(work.dir,"H358-M2/purple/M2.purple.sv.vcf")
+
+# Read the VCF (skip the header lines, here 105)
+vcf <- read_tsv(vcf_file, col_names = TRUE, comment = "##")
+colnames(vcf) <- c("CHROM","POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "T0", "Mouse")
+
+# Extract FORMAT fields
+format_fields <- strsplit(vcf$FORMAT[1], ":")[[1]]
+af_index <- which(format_fields == "AF")
+
+vcf_AF <- vcf %>%
+  # Keep only high-confidence variants that passed all VCF filters
+  filter(FILTER == "PASS") %>%
+  # Extract allele frequency (AF) field from the colon-separated
+  # genotype strings for T0 and Mouse samples
+  mutate(
+    T0_AF = sapply(strsplit(T0, ":"), "[", af_index),
+    M_AF  = sapply(strsplit(Mouse, ":"), "[", af_index)
+  ) %>% 
+  # Create a unique variant identifier using chromosome and position
+  mutate(
+    Variant = paste(CHROM, POS, sep = "_")
+  ) %>%
+  # Keep only the allele frequency columns and variant ID
+  dplyr::select(T0_AF, M_AF, Variant) %>% 
+  # Convert from wide format (one column per sample)
+  # to long format (one row per sample–variant pair)
+  pivot_longer(
+    cols = c(T0_AF, M_AF),
+    names_to = "Sample",
+    values_to = "Value"
+  ) %>%
+  # Convert AF values to numeric and explicitly set sample order
+  mutate(
+    Value  = as.numeric(Value),
+    Sample = factor(Sample, levels = c("T0_AF", "M_AF"))
+  )
+
+
+vcf_AF %>% ggplot(aes(x = Sample, y = Value, group = Variant)) +
+  geom_line(color = "grey80") +
+  geom_point(size = 3, color = "red") +
+  theme_minimal() +
+  labs(x = "Sample", y = "Allele Frequency (AF)")
+
+vcf_COLOR <- vcf %>% filter(FILTER=="PASS") %>% 
+  mutate(T0_AF = sapply(strsplit(T0, ":"),"[",af_index), M_AF = sapply(strsplit(Mouse, ":"),"[",af_index)) %>% 
+  mutate(Variant = paste(CHROM, POS, sep = "_")) %>% 
+  dplyr::select(T0_AF, M_AF, Variant) %>% 
+  mutate(M_AF = as.numeric(M_AF), T0_AF=as.numeric(T0_AF)) %>% 
+  mutate(Delta = M_AF - T0_AF) 
+
+#Create a color function: blue -> grey -> red, centered at 0
+col_fun <- col_numeric(
+  palette = "Blues",
+  domain  = c(0, max(vcf_COLOR$Delta))
+)
+
+# Map delta values to colors
+colors <- col_fun(vcf_COLOR$Delta)
+colors_RGB <- col2rgb(colors) 
+vcf_COLOR$color <- apply(colors_RGB, 2, function(x) paste(x, collapse = ","))
+
+vcf_COLOR$ChrStart <- sapply(strsplit(vcf_COLOR$Variant, "_"), "[", 1)
+vcf_COLOR$ChrStart <- paste("hs",sapply(strsplit(vcf_COLOR$ChrStart, "chr"), "[",2), sep="")
+
+vcf_COLOR$PosStart <- as.numeric(sapply(strsplit(vcf_COLOR$Variant, "_"), "[", 2))
+
+circos.mapping <- read.table(file.path(work.dir,"H358-M2/purple/circos/H358.M2.link_MODIFIED.circos"), col.names=c("ChrStart", "PosStart", "PosStart_RED", "ChrEnd", "PosEnd", "PosEnd_RED", "color"))
+circos.mapping <- circos.mapping %>% mutate(PosStart = as.numeric(PosStart))
+
+circos.link.colors.H358 <- vcf_COLOR %>% 
+  inner_join(circos.mapping, by=c("ChrStart", "PosStart")) %>% 
+  mutate(color=paste("color=", color.x, sep=""))   
+  
+circos.link.colors.H358 %>% 
+  dplyr::select(c(ChrStart, PosStart, PosStart_RED, ChrEnd, PosEnd, PosEnd_RED, color)) %>% 
+  write.table(file.path(work.dir,"H358-M2/purple/circos/H358.M2.link_MODIFIED.circos_ALT"), row.names=F, quote=F)
+
+# Match with data from linx 
+circos.link.colors.H358 %>% dplyr::select(-c(color.x, PosStart_RED, PosEnd_RED, color.y)) %>% 
+  write.table(file.path(work.dir, "H358-M2/SV_VAF_delta.csv"), row.names=F, quote=F)
+```
+## Do for H3122
+```{r}
+
+# Path to your VCF file
+vcf_file <- file.path(work.dir,"H3122-M20/purple/M20.purple.sv.vcf")
+#vcf_file <- "/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/force_purity/H358-M2/purple/M2.purple.sv.vcf"
+
+# Read the VCF (skip the header lines, here 105)
+vcf <- read_tsv(vcf_file, col_names = TRUE, comment = "##")
+#colnames(vcf)[[1]] <- "CHROM"
+colnames(vcf) <- c("CHROM","POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "T0", "Mouse")
+
+# Extract FORMAT fields
+format_fields <- strsplit(vcf$FORMAT[1], ":")[[1]]
+af_index <- which(format_fields == "AF")
+
+# Clean the dataframe and unify names of columns 
+vcf_AF <- vcf %>% filter(FILTER=="PASS") %>%
+  mutate(T0_AF = sapply(strsplit(T0, ":"),"[",af_index), M_AF = sapply(strsplit(Mouse, ":"),"[",af_index)) %>% 
+  mutate(Variant = paste(CHROM, POS, sep = "_")) %>%
+  dplyr::select(T0_AF, M_AF, Variant) %>% 
+  pivot_longer(cols = c(T0_AF, M_AF), names_to = "Sample", values_to = "Value") %>%
+  mutate(Value = as.numeric(Value), Sample = factor(Sample, levels=c("T0_AF", "M_AF")))
+
+# Plot the VAF for T0 and Mouse
+vcf_AF %>% ggplot(aes(x = Sample, y = Value, group = Variant)) +
+  geom_line(color = "grey80") +
+  geom_point(size = 3, color = "red") +
+  theme_minimal() +
+  labs(x = "Sample", y = "Allele Frequency (AF)")
+
+# Filter out only SVs that are present in CIRCOS and calculate Delta
+vcf_COLOR <- vcf %>% filter(FILTER=="PASS") %>% 
+  mutate(T0_AF = sapply(strsplit(T0, ":"),"[",af_index), M_AF = sapply(strsplit(Mouse, ":"),"[",af_index)) %>% 
+  mutate(Variant = paste(CHROM, POS, sep = "_")) %>% 
+  dplyr::select(T0_AF, M_AF, Variant) %>% 
+  mutate(M_AF = as.numeric(M_AF), T0_AF=as.numeric(T0_AF)) %>% 
+  mutate(Delta = M_AF - T0_AF) 
+
+# Map delta values to colors
+colors <- col_fun(vcf_COLOR$Delta)
+colors_RGB <- col2rgb(colors) 
+vcf_COLOR$color <- apply(colors_RGB, 2, function(x) paste(x, collapse = ","))
+
+# Unify nomenclature chr* -> hs*
+vcf_COLOR$ChrStart <- sapply(strsplit(vcf_COLOR$Variant, "_"), "[", 1)
+vcf_COLOR$ChrStart <- paste("hs",sapply(strsplit(vcf_COLOR$ChrStart, "chr"), "[",2), sep="")
+
+vcf_COLOR$PosStart <- as.numeric(sapply(strsplit(vcf_COLOR$Variant, "_"), "[", 2))
+
+circos.mapping <- read.table(file.path(work.dir,"H3122-M20/purple/circos/H3122.M20.link_MODIFIED.circos"), col.names=c("ChrStart", "PosStart", "PosStart_RED", "ChrEnd", "PosEnd", "PosEnd_RED", "color"))
+circos.mapping <- circos.mapping %>% mutate(PosStart = as.numeric(PosStart))
+
+circos.link.colors.H3122 <- vcf_COLOR %>% 
+  inner_join(circos.mapping, by=c("ChrStart", "PosStart")) %>% 
+  mutate(color=paste("color=", color.x, sep=""))   
+  
+circos.link.colors.H3122 %>% 
+  dplyr::select(c(ChrStart, PosStart, PosStart_RED, ChrEnd, PosEnd, PosEnd_RED, color)) %>% 
+  write.table(file.path(work.dir,"/H3122-M20/purple/circos/H3122.M20.link_MODIFIED.circos"), row.names=F, quote=F)
+
+# Match with data from linx 
+circos.link.colors.H3122 %>% dplyr::select(-c(color.x, PosStart_RED, PosEnd_RED, color.y)) %>% 
+  write.table(file.path(work.dir, "H3122-M20/SV_VAF_delta.csv"), row.names=F, quote=F)
+```
+
+```{r, fig.height=8}
+
+pdf("CIRCOS/colorscale_legend.pdf", height=7, width=7)
+library(RColorBrewer)
+library(fields)
+zlim <- range(vcf_COLOR$Delta, na.rm = TRUE)
+
+pal <- colorRampPalette(brewer.pal(9, "Blues"))(256)
+
+# Horizontal colorbar with ticks and title
+image.plot(
+  legend.only = TRUE,
+  zlim = zlim,
+  col = pal,
+  legend.mar = 4,
+  axis.args   = list(at = pretty(zlim), labels = pretty(zlim)),
+  legend.args = list(text = "delta", side = 3, line = 1.5, cex = 0.9)
+)
+
+library(RColorBrewer)
+    # Get the colors from a specific palette (e.g., "Set2")
+    my_colors <- brewer.pal(n = 5, name = "Blues") # Get 5 colors from "Set2"
+
+    
+    # Create a simple plot to display the colors
+    barplot(rep(1, length(my_colors)), col = my_colors, names.arg = quantile(vcf_COLOR$Delta),
+            main = "VAF Legend", xlab = "", ylab = "VAF value",  horiz=T, border=NA)
+    
+  pal <- colorRampPalette(brewer.pal(9, "Blues"))(100)
+
+image( 1, 1:100,matrix(1:100, nrow = 1), col = pal,
+      axes = FALSE, xlab = "", ylab = "")
+dev.off()
+```
+
+
+```{r}
+    library(ggplot2)
+    library(colorspace)
+    df <- data.frame(
+      x = 1:30,
+      y = rnorm(30, mean = 5, sd = 2),
+      value = 1:30 # This continuous variable will be mapped to the color gradient
+    )
+
+library(ggplot2)
+ggplot(df, aes(x, y)) +
+  stat_density_2d(aes(fill = ..density..), geom = 'tile', contour = FALSE) +
+  scale_fill_gradientn(colours = pal(10))
+```
+
+```{r}
+vcf_file <- "H3122-M20/purple/M20.purple.germline.vcf"
+
+# Read the VCF (skip the header lines, here 105)
+vcf <- read_tsv(vcf_file, col_names = TRUE, comment = "##")
+colnames(vcf)[[1]] <- "CHROM"
+
+# Extract FORMAT fields
+format_fields <- strsplit(vcf$FORMAT[1], ":")[[1]]
+af_index <- which(format_fields == "AF")
+
+
+vcf_AF <- vcf %>% filter(FILTER=="PASS") %>%
+  mutate(T0_AF = sapply(strsplit(T0, ":"),"[",af_index), M20_AF = sapply(strsplit(M20, ":"),"[",af_index)) %>% 
+  mutate(Variant = paste(CHROM, POS, sep = "_")) %>%
+  dplyr::select(T0_AF, M20_AF, Variant) %>% 
+  pivot_longer(cols = c(T0_AF, M20_AF), names_to = "Sample", values_to = "Value") %>%
+  mutate(Value = as.numeric(Value), Sample = factor(Sample, levels=c("T0_AF", "M20_AF")))
+
+vcf_AF %>% ggplot(aes(x = Sample, y = Value, group = Variant)) +
+  geom_line(color = "grey80") +
+  geom_point(size = 3, color = "red") +
+  theme_minimal() +
+  labs(x = "Sample", y = "Allele Frequency (AF)")
+```
+
+```{r}
+# Path to your VCF file
+#vcf_file <- "/dawson_genomics/Projects/pfizer_lung_cancer/ManuscriptFigureRevision/CIRCOS/force_purity/H358-M2//purple/M2.purple.sv.vcf"
+vcf_file <- "H3122-M20//purple/M20.purple.somatic.vcf"
+
+# Read the VCF (skip the header lines, here 105)
+vcf <- read_tsv(vcf_file, col_names = TRUE, comment = "##")
+colnames(vcf)[[1]] <- "CHROM"
+
+# Extract FORMAT fields
+format_fields <- strsplit(vcf$FORMAT[1], ":")[[1]]
+af_index <- which(format_fields == "AF")
+
+
+vcf_AF <- vcf %>% filter(FILTER=="PASS") %>%
+  mutate(T0_AF = sapply(strsplit(T0, ":"),"[",af_index), M20_AF = sapply(strsplit(M20, ":"),"[",af_index)) %>% 
+  mutate(Variant = paste(CHROM, POS, sep = "_")) %>%
+  dplyr::select(T0_AF, M20_AF, Variant) %>% 
+  pivot_longer(cols = c(T0_AF, M20_AF), names_to = "Sample", values_to = "Value") %>%
+  mutate(Value = as.numeric(Value), Sample = factor(Sample, levels=c("T0_AF", "M20_AF")))
+
+vcf_AF %>% ggplot(aes(x = Sample, y = Value, group = Variant)) +
+  geom_line(color = "grey80") +
+  geom_point(size = 3, color = "red") +
+  theme_minimal() +
+  labs(x = "Sample", y = "Allele Frequency (AF)")
+```
+

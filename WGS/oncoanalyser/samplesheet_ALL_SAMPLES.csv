@@ -1,0 +1,7 @@
+group_id,subject_id,sample_id,sample_type,sequence_type,filetype,filepath
+DV01,H1792,H1792-M14,tumor,dna,bam,/scratch/users/jhorvath/Pfizer_lungcancer/H1792_single_cell/scripts/WGS/disambiguate/DV01_H1792-M14_22HHMFL_merged_sorted.disambiguatedSpeciesA.bam
+DV01,H1792,T0,normal,dna,bam,/dawson_genomics/Projects/pfizer_lung_cancer/DV01/preprocessed_data/WGS/disamb_merged_bam/H1792_T0.disambiguatedSpeciesA.disamb_merged.sorted.bam
+PERS003_Lymph_NT,H1792,Lymph_Node_Tumour,tumor,dna,bam,/scratch/users/jhorvath/Pfizer_lungcancer/H1792_single_cell/scripts/WGS/disambiguate/PERS003_Lymph_Node_Tumour_22HHMFL_merged_sorted.disambiguatedSpeciesA.bam
+PERS003_Lymph_NT,H1792,PBMCs,normal,dna,bam,/scratch/users/jhorvath/Pfizer_lungcancer/H1792_single_cell/scripts/WGS/disambiguate/PERS003_PBMCs_22HHMFL_merged_sorted.disambiguatedSpeciesA.bam
+PERS003,PERS003,PBMCs,normal,dna,bam,/scratch/users/jhorvath/Pfizer_lungcancer/H1792_single_cell/scripts/WGS/disambiguate/PERS003_PBMCs_22HHMFL_merged_sorted.disambiguatedSpeciesA.bam
+PERS003,PERS003,PDX_M1,tumor,dna,bam,/scratch/users/jhorvath/Pfizer_lungcancer/H1792_single_cell/scripts/WGS/disambiguate/PERS003_PDX_M1_22HHMFL_merged_sorted.disambiguatedSpeciesA.bam

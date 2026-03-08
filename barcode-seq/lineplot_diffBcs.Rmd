@@ -1,0 +1,212 @@
+---
+title: "lineplot"
+output: html_document
+---
+```{r load library, include=FALSE}
+library(magrittr)
+library(knitr)
+library(grid)
+library(tidyverse)
+library(ComplexHeatmap)
+library(dplyr)
+library(igraph)
+library(reshape2)
+library(RColorBrewer)
+library(edgeR)
+library(viridis)
+library(EnhancedVolcano)
+library(bartools)
+```
+```{r}
+# Load in the samples from both bcseq experiments
+counts.240207 <- read.delim("240207_bartab_preprocessed_data/counts/all_counts_combined.tsv", row.names = 1)
+counts.231206 <- read.delim("231206_bartab_preprocessed_data/counts/all_counts_combined.tsv", row.names = 1)
+```
+
+# Filter the loaded barcode data
+```{r}
+# Should be no invitros in 240207
+colnames(counts.240207[,grep("\\.T0", colnames(counts.240207))])
+
+counts.240207$rn <- rownames(counts.240207)
+
+counts.merged <- counts.240207
+
+counts.merged[is.na(counts.merged)] <- 0   
+
+rownames(counts.merged) <- counts.merged$rn
+counts.merged <- counts.merged %>% dplyr::select(-rn)
+
+# Separating SR04 because its the only experiment with only GFP barcodes
+counts.merged.SR04 <- counts.merged[grep("GFP", rownames(counts.merged)),grep("SR04", colnames(counts.merged))]
+
+counts.merged <- counts.merged[grep("mCHERRY", rownames(counts.merged)),which(!grepl("SR04", colnames(counts.merged)))]
+```
+
+```{r}
+get_treatment <- function(sample.name){
+  if (grepl("\\.T0",sample.name)){
+    return("invitroT0")
+  }else if (grepl("invivoT0",sample.name)){
+    return("invivoT0")
+  }else if (grepl("DTP",sample.name)){
+    return("DTP")
+  }else if (grepl("DH",sample.name)){
+    return("DH")
+  }else if (grepl("VEH",sample.name)){
+    return("VEH")
+    #some sample names contain LOR but not treatment group (these are DTPs)
+  } else if (grepl("LOR",sample.name) & !grepl("DH",sample.name)){
+    return("DTP")
+  }
+}
+```
+
+## Convert counts table to DGElist and add groups 
+```{r}
+counts.dge <- DGEList(counts.merged)
+counts.dge$samples$treatment <- sapply(rownames(counts.dge$samples), get_treatment)
+
+counts.dge.SR04 <- DGEList(counts.merged.SR04)
+counts.dge.SR04$samples$treatment <- sapply(rownames(counts.dge.SR04$samples), get_treatment)
+```
+
+```{r}
+# substitute H3122M and H358M for H3122.M and H358.M 
+# Example array of strings
+sub.cl.names <- function(x) {
+  x <- gsub("H3122M", "H3122.M", x)
+  x <- gsub("H358M", "H358.M", x)
+  return(x)
+}
+
+# Apply substitution for H3122M and H358M
+rownames(counts.dge$samples) <- sapply(rownames(counts.dge$samples), sub.cl.names)
+
+# Print the modified array of strings
+sample.names <- sapply(strsplit(rownames(counts.dge$samples),".rep"), '[', 1)
+counts.dge$samples$sample.names <- sample.names
+samples.factorized <- as.factor(sample.names)
+counts.dge$samples$group <- as.integer(samples.factorized)
+uncorrelated.index <- which(calcReplicateCorr(counts.dge, group="group") < 0.9)
+uncorrelated.index
+calcReplicateCorr(counts.dge, group="group")[uncorrelated.index]
+uncorrelated.samples <- uncorrelated.index
+unique(samples.factorized[which(as.integer(samples.factorized) %in% uncorrelated.samples)])
+
+```
+```{r}
+counts.dge$samples$sample.name <- sapply(strsplit(rownames(counts.dge$samples), ".rep"), '[', 1)
+counts.dge.collapsed <- bartools::collapseReplicates(counts.dge[, !counts.dge$samples$group %in% uncorrelated.samples], group ="sample.name")
+```
+
+```{r}
+counts.dge.collapsed$samples$experiment <- sapply(strsplit(rownames(counts.dge.collapsed$samples), "\\."), "[", 1)
+counts.dge.collapsed$samples$mouse <- sapply(strsplit(rownames(counts.dge.collapsed$samples), "\\."), "[", 3)
+```
+
+```{r}
+dt.SR05 <- read.csv("231206_barcode_seq_analysis/results/SR05_M20_BC_proportions_withDirection.csv") %>% mutate(bc=sapply(strsplit(Barcode, "_"),"[",5))
+
+dt.SR06 <- read.csv("231206_barcode_seq_analysis/results/SR06_M2_BC_proportions_withDirection.csv") %>% mutate(bc=sapply(strsplit(Barcode, "_"),"[",5))
+```
+
+```{r}
+tumor.vols <- read.csv("tumor_vols.csv")
+```
+
+# SR05
+```{r}
+SR05.counts <- data.frame(counts.dge.collapsed[,counts.dge.collapsed$samples$experiment == "SR05" & counts.dge.collapsed$samples$treatment %in% c("DTP", "VEH")& counts.dge.collapsed$samples$mouse == "M20"]$counts )
+SR05.counts$Barcode <- rownames(SR05.counts)
+
+# separate into 3 groups hyper/hypo and sensitive
+SR05.counts <- as.data.frame(SR05.counts) %>% dplyr::right_join(unique(dt.SR05 %>% filter(treatment %in% c("DTP", "VEH")) %>% dplyr::select(c(Barcode, direction))), by="Barcode")
+
+# Normalize by tumor volume
+t.v <- tumor.vols %>% filter(experiment == "SR05" &condition %in% c("vehicle", "EDTP"))
+SR05.counts.normed <- mapply(`/`, SR05.counts[,-c(9,10)], t.v[c(9,5,6,7,1,2,3,4),]$endpoint_tumour_vol)
+
+```
+
+# SR06
+```{r}
+SR06.counts <- data.frame(counts.dge.collapsed[,counts.dge.collapsed$samples$experiment == "SR06" & counts.dge.collapsed$samples$treatment %in% c("DTP", "VEH")& counts.dge.collapsed$samples$mouse == "M2"]$counts )
+SR06.counts$Barcode <- rownames(SR06.counts)
+
+# separate into 3 groups hyper/hypo and sensitive
+SR06.counts <- as.data.frame(SR06.counts) %>% dplyr::right_join(unique(dt.SR06 %>% filter(treatment %in% c("DTP", "VEH")) %>% dplyr::select(c(Barcode, direction))), by="Barcode")
+
+# Normalize by tumor volume
+t.v <- tumor.vols %>% filter(experiment == "SR06" &condition %in% c("vehicle", "EDTP"))
+SR06.counts.normed <- mapply(`/`, SR06.counts[,-c(9,10)], t.v[c(5,6,7,8,1,2,3,4),]$endpoint_tumour_vol)
+
+```
+```{r}
+plot_lines_func <- function(counts.normed, direction){
+counts.normed[counts.normed == min(counts.normed)] <- 1e-4
+# transform the Df for plotting
+df <- as.data.frame(counts.normed) %>%
+  mutate(row = row_number(),
+         direction = direction) %>%
+  pivot_longer(-c(row, direction),
+               names_to="sample",
+               values_to="value") %>%
+  mutate(group = factor(ifelse(grepl("DTP", sample), "DTP", "VEH"), levels=c("VEH", "DTP"))) %>%
+  group_by(row, direction, group) %>%
+  summarise(value = mean(value), .groups="drop")
+df$direction <- factor(df$direction,
+                       levels = c("DOWN", "NONRES", "UP"))
+
+dummy <- expand.grid(
+  direction = levels(df$direction),
+  group = c("DTP","VVEH")
+) %>%
+  anti_join(df, by = c("direction","group")) %>%
+  mutate(
+    row = NA,
+    value = NA_real_
+  )
+
+df <- bind_rows(df, dummy)
+
+# compute per-direction mean line
+df_mean <- df %>%
+  group_by(direction, group) %>%
+  summarise(mean_value = mean(value), .groups="drop")
+
+ggplot(df, aes(x=group, y=value, group=row, colour=direction)) +
+  geom_line(alpha=0.4, linewidth=0.3) +
+  geom_point(size=1.5, alpha=0.3) +
+ geom_smooth(
+    aes(group=direction),
+    method = "lm",
+    se = FALSE,
+    linewidth = 1.5
+  ) +
+  facet_wrap(~direction, nrow=1) +
+  scale_x_discrete(limits=c("VEH", "DTP")) +
+  scale_colour_manual(values=c(
+    "DOWN"   = "#1f78b4",   # blue
+    "NONRES" = "grey60",
+    "UP"     = "#e31a1c"    # red
+  )) +
+    scale_y_log10(
+      limits = c(1e-4, 1e4),
+    breaks = c( 1e4, 1e3, 1e2, 1e1, 1e0, 1e-1, 1e-2, 1e-3, 1e-4),
+    labels = c( "1e+04","1e+03","1e+02","1e+01","1e+00","1e-01","1e-02", "1e-03", "1e-04")
+  ) +
+  labs(x="Condition", y="Value", colour="Direction") +
+  theme_bw() +
+  theme(
+    strip.text = element_text(size=12, face="bold"),
+    panel.grid.minor = element_blank(),
+    legend.position = "none"
+  )
+}
+
+pdf("plots/eDTP_lineplots.pdf", width=10, height=7)
+plot_lines_func(SR05.counts.normed, SR05.counts$direction)
+plot_lines_func(SR06.counts.normed, SR06.counts$direction)
+dev.off()
+```

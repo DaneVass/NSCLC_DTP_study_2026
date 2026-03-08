@@ -1,0 +1,403 @@
+---
+title: "SCENIC_MP_analysis"
+output: html_document
+---
+
+```{r}
+library(SCopeLoomR)
+library(AUCell)
+library(UCell)
+library(qs2)
+library(Seurat)
+library(SCENIC)
+library(ggplot2)
+library(KernSmooth)
+library(RColorBrewer)
+library(plotly)
+library(BiocParallel)
+library(grid)
+library(ComplexHeatmap)
+library(dplyr)
+library(ggrepel)
+
+library(patchwork)  # For combining plots
+library(reshape2)
+```
+
+```{r}
+library(qs)
+library(Seurat)
+n_modules <- 20
+H3122.MP <- qread(paste("./results/H3122_integrated_withModules_VEH_merged_", n_modules,".qs", sep=""))
+```
+
+## Load and preprocess the SCENIC results
+
+```{r}
+H3122.scenic <- open_loom("results/results_H3122.loom")
+regulons_incidMat <- get_regulons(H3122.scenic, column.attr.name = "Regulons")
+regulons <- regulonsToGeneLists(regulons_incidMat)
+regulonsAUC <- get_regulons_AUC(H3122.scenic, column.attr.name='RegulonsAUC')
+regulonsAucThresholds <- get_regulon_thresholds(H3122.scenic)
+embeddings <- get_embeddings(H3122.scenic)
+```
+
+```{r}
+exprMat <- get_dgem(H3122.scenic)
+exprMat_log <- log2(exprMat+1) # Better if it is logged/normalized
+    regulons_incidMat <- get_regulons(H3122.scenic, column.attr.name="Regulons")
+        regulons <- regulonsToGeneLists(regulons_incidMat)
+    regulonAUC <- get_regulons_AUC(H3122.scenic, column.attr.name='RegulonsAUC')
+    regulonAucThresholds <- get_regulon_thresholds(H3122.scenic)
+    embeddings <- get_embeddings(H3122.scenic)
+    cellClusters <- get_clusterings(H3122.scenic)
+```
+
+```{r}
+#Add single-cell clusters and treatment info
+sc_Clusters <- H3122.MP@meta.data[c("jpca_clusters", "treat")] %>% as.data.frame()
+sc_Clusters$bc <- rownames(sc_Clusters)
+
+cellClusters$bc <- rownames(cellClusters)
+
+cc <- cellClusters %>% inner_join(sc_Clusters, by="bc")
+rownames(cc) <- cc$bc
+cc <- cc[, c("0", "jpca_clusters", "treat")]
+colnames(cc) <- c("SCENIC_clust", "Seurat_clust", "treat")
+
+cellClusters <- cc
+```
+
+
+```{r}
+selectedResolution <- "treat" # select resolution
+# Split the cells by cluster:
+cellsPerCluster <- split(rownames(cellClusters), cellClusters[,selectedResolution]) 
+regulonAUC <- regulonAUC[onlyNonDuplicatedExtended(rownames(regulonAUC)),]
+# Calculate average expression:
+regulonActivity_byCellType <- sapply(cellsPerCluster,
+                                     function(cells) rowMeans(getAUC(regulonAUC)[,cells]))
+# Scale expression:
+regulonActivity_byCellType_Scaled <- t(scale(t(regulonActivity_byCellType), center = T, scale=T))
+```
+
+```{r}
+topRegulators <- reshape2::melt(regulonActivity_byCellType_Scaled)
+colnames(topRegulators) <- c("Regulon", "CellType", "RelativeActivity")
+topRegulators$CellType <- factor(as.character(topRegulators$CellType))
+topRegulators <- topRegulators[which(topRegulators$RelativeActivity>0),]
+dim(topRegulators)
+```
+
+
+```{r}
+MPs = data.frame(MP1 = H3122.MP$MP1, 
+              MP2 = H3122.MP$MP2, 
+              MP3 = H3122.MP$MP3, 
+              MP4 = H3122.MP$MP4, 
+              MP5 = H3122.MP$MP5,
+              MP6 = H3122.MP$MP6,
+              MP7 = H3122.MP$MP7,
+              MP8 = H3122.MP$MP8,
+              MP9 = H3122.MP$MP9,
+              MP10 = H3122.MP$MP10,
+              MP11 = H3122.MP$MP11, 
+              MP12 = H3122.MP$MP12, 
+              MP13 = H3122.MP$MP13, 
+              MP14 = H3122.MP$MP14, 
+              MP15 = H3122.MP$MP15,
+              MP16 = H3122.MP$MP16,
+              MP17 = H3122.MP$MP17,
+              MP18 = H3122.MP$MP18,
+              MP19 = H3122.MP$MP19,
+              MP20 = H3122.MP$MP20)
+```
+
+```{r}
+# Extract cell names from the regulon AUC object
+cells <- colnames(regulonAUC)
+
+# Make an explicit copy of the regulon AUC object (for clarity / safety)
+reg.auc.2 <- regulonAUC
+
+# Extract the underlying AUC matrix from the assay object
+# (regulons x cells, stored inside listData)
+mat <- as.matrix(reg.auc.2@assays@data@listData[[1]])
+
+# Convert to data.frame and transpose so that
+# rows = cells and columns = regulons
+regulon.df <- as.data.frame(mat) %>% t()
+
+# Subset regulons to those present in the MPs object
+# (ensures alignment between regulon scores and MP annotations)
+regulon.df <- regulon.df[rownames(MPs), ]
+
+# Bind MP annotations to regulon AUC scores
+bound <- cbind(regulon.df, MPs)
+
+# Identify MP columns of interest:
+# exclude positively signed regulons (e.g. "_(+)")
+mp_cols <- grepv("_\\(\\+\\)", colnames(bound))
+
+# Subset to selected MP columns only
+df <- as.data.frame(bound[, mp_cols])
+
+# Coerce all columns to numeric safely
+# (handles factors or character vectors)
+df[] <- lapply(df, function(z) as.numeric(as.character(z)))
+
+# Transpose to create a features x cells matrix
+# (MPs as rows, cells as columns)
+mp_mat <- t(as.matrix(df))
+
+# Add the MP-by-cell matrix as a new assay ("REGULONS")
+# to the Seurat object
+H3122.MP[["REGULONS"]] <- CreateAssayObject(counts = mp_mat)
+
+qsave(H3122.MP, paste("./results/H3122_integrated_withModules_DTP_REULONScore", n_modules,".qs", sep=""))
+```
+
+```{r}
+MP_names <- paste("MP", 1:n_modules, sep="")
+REG_names <- colnames(bound)[!colnames(bound) %in% MP_names]
+```
+
+```{r}
+run_corr_testing <- function(bound, MP_names, REG_names){
+  cor_matrix <- matrix(NA, nrow = length(MP_names), ncol = length(REG_names),
+                       dimnames = list(MP_names, REG_names))
+  pval_matrix <- matrix(NA, nrow = length(MP_names), ncol = length(REG_names),
+                        dimnames = list(MP_names, REG_names))
+  
+  # Calculate correlation tests for each pair
+  for (i in seq_along(MP_names)) {
+    for (j in seq_along(REG_names)) {
+      test_result <- cor.test(bound[[MP_names[i]]], bound[[REG_names[j]]])
+      cor_matrix[i, j] <- test_result$estimate
+      pval_matrix[i, j] <- test_result$p.value
+    }
+  }
+  return_list <- list(cor_matrix, pval_matrix)
+  return(return_list)
+}
+
+plot_cor_heatmaps <- function(cor.test.results, selected.regulons=NULL, cluster=F){
+  cor_matrix <- cor.test.results[[1]]
+  pval_matrix <- cor.test.results[[2]]
+  if (!is.null(selected.regulons)){
+    cor_matrix <- cor_matrix[,selected.regulons[selected.regulons %in% colnames(cor_matrix)]]
+    pval_matrix <- pval_matrix[,selected.regulons[selected.regulons %in% colnames(cor_matrix)]]
+  }
+  # Create a matrix for plotting
+  plot_matrix <- pval_matrix
+  
+  # Convert significant p-values to -log10(p)
+  significant_pvals <- pval_matrix <= 0.05 & !is.na(pval_matrix)
+  plot_matrix[significant_pvals] <- -log10(pval_matrix[significant_pvals])
+  
+  # Set values > 0.05 to NA (will appear as grey)
+  plot_matrix[pval_matrix > 0.05] <- 0
+  # Replace any remaining Inf values with a maximum value (e.g., 300)
+  plot_matrix[is.infinite(plot_matrix)] <- 300
+  
+  p <- pheatmap(t(plot_matrix),
+           cluster_rows = cluster,      # Enable row clustering
+           cluster_cols = FALSE,      # Enable column clustering
+           color = colorRampPalette(c("white","yellow", "orange", "red"))(100),
+           na_col = "grey90",
+           display_numbers = FALSE,
+           main = "Correlation test P-values (-log10)",
+           fontsize = 10)
+  p2 <- pheatmap(t(cor_matrix),
+           cluster_rows = cluster,      # Enable row clustering
+           cluster_cols = FALSE,      # Enable column clustering
+           na_col = "grey90",
+           display_numbers = FALSE,
+           main = "Correlation values",
+           fontsize = 10)
+}
+```
+
+
+```{r, fig.height=9}
+# Add _(+) to all TFs
+tfs <- c("NKX2-1_(+)", "KLF2_(+)", "CEBPA_(+)", "FOXA1_(+)", "FOXA2_(+)", "FOXO1_(+)", 
+         "BACH1_(+)", "MEF2C_(+)", "GATA6_(+)", "TEAD1_(+)", "TEAD4_(+)", "SOX4_(+)", 
+         "WWTR1_(+)", "CTNNB1_(+)", "SMAD2_(+)", "SMAD3_(+)", "FOXJ1_(+)", "GEMC1_(+)", 
+         "MCIDAS_(+)", "E2F4_(+)", "E2F5_(+)", "P73_(+)", "TP63_(+)", "KLF5_(+)", 
+         "SOX2_(+)", "XBP1_(+)", "ATF4_(+)", "ETV5_(+)", "TFCP2L1_(+)", "ATF3_(+)", 
+         "THRA_(+)", "SREBP-1c_(+)", "SREBP-2_(+)", "SOX9_(+)", "ASCL1_(+)", 
+         "FOXI1_(+)", "HIF1A_(+)", "MYC_(+)", "PPARa_(+)", "PPARy_(+)")
+article.regs <- paste(c("PITX1", "FEV", "CHURC1", "THAP11", "CEBPB", 'PAX7', "FOXO1", "ERG", "CUX1", "NFIA", "SMAD1", "RUNX2", "MAF", "STAT6", "MEIS2", "TP73", "RFX3", "ELK3", "SOX6", "IKZF2", "ASCL1", "FOXJ1", "RFX3"), "_(+)", sep="")
+```
+
+```{r}
+source("./clusterEnrichment.R")
+meta <- H3122.MP@meta.data
+# remove MPs either not associated w anything or without pathway enriched
+score_cols <- paste("MP", 1:20, sep="")[-c(2, 10, 11, 9, 14, 16, 18, 20)]
+
+scores <- as.matrix(meta[, score_cols])
+cond   <- meta$treat
+
+enrich_tbl <- run_phyper_module_enrichment(scores, cond, top_quantile = 0.90)
+enrich_tbl$condition <- factor(enrich_tbl$condition, levels=c("E-invivoT0","VEH", "E-DTP", "L-DTP", "DH"))
+
+# Select significantly enriched conditions
+metaprogram.top.conditions <- with(
+  enrich_tbl,
+  split(condition[padj < 0.05], metaprogram[padj < 0.05])
+)
+
+MP.table <- read.csv("./curated_mps_new.txt", sep=",")
+# Remove MPs with no pathways enriched MP10, 11
+MP.table <- MP.table %>% filter(!is.na(summarizing_characteristic) & metaprogram %in% score_cols) 
+enrich_tbl <- enrich_tbl %>% filter(metaprogram %in% MP.table$metaprogram) %>% left_join(MP.table, by="metaprogram") %>% mutate( MP=metaprogram, metaprogram=summarizing_characteristic)
+
+MPs <- split( MP.table$summarizing_characteristic,MP.table$metaprogram)
+```
+
+```{r}
+#Add custom ordering to metaprograms
+lvls <- c("MP6", "MP3", "MP1", "MP12", "MP17", "MP5", "MP4", "MP15")
+lvls <- c(lvls, MP_names[!MP_names %in% lvls])
+enrich_tbl$MP <- factor(enrich_tbl$MP, levels=rev(lvls))
+
+enrich_tbl$metaprogram <- factor(enrich_tbl$metaprogram, levels = unique(enrich_tbl$metaprogram[order(enrich_tbl$MP)]))
+
+enrich_tbl <- enrich_tbl %>% filter(!MP %in% paste("MP", c(2, 10, 11, 9, 14, 16, 18, 20), sep=""))
+```
+
+```{r}
+library(tidyr)
+p_heatmap <- plot_enrichment_heatmap(enrich_tbl)
+p_heatmap
+```
+
+```{r}
+tfs_selected <- F
+
+if (tfs_selected){
+  regulons <- tfs[tfs %in% colnames(bound[cells, ])]
+} else{
+  regulons <- REG_names
+}
+
+all_plot_data <- list()
+set_names <- unlist(lapply(names(metaprogram.top.conditions), function(x) {MPs[[x]]}))
+
+# correlate SCENIC results against metapgrogram-specific cells
+for (name in names(metaprogram.top.conditions)){
+  print(name)
+  cells <- colnames(subset(H3122.MP, treat %in% metaprogram.top.conditions[[name]]))
+  res <- run_corr_testing(bound[cells, ], name , regulons)
+
+  cor_avg <- colMeans(res[[1]], na.rm = TRUE)
+  pval_avg <- colMeans(res[[2]], na.rm = TRUE)
+  
+  # Create data frame
+  plot_df <- data.frame(
+    sample = names(cor_avg),
+    correlation = cor_avg,
+    pvalue = pval_avg,
+    y = name,  # Each set on a different horizontal line
+    set = name
+  )
+  plot_df <- plot_df[plot_df$pvalue < 0.05, ]
+  plot_df$pvalue_transformed <- -log10(plot_df$pvalue)
+  
+  top_labels <- (plot_df %>% arrange(correlation) %>% tail(n=6))$sample
+  
+  plot_df$label <- ifelse(plot_df$sample %in% top_labels, plot_df$sample, "")
+  
+  all_plot_data[[name]] <- plot_df
+}
+```
+
+```{r, fig.width=10, fig.height=12}
+
+#Combine the data
+combined_df <- do.call(rbind, all_plot_data)
+combined_df <- combined_df[!is.na(combined_df$set),]
+combined_df$pvalue_transformed[is.infinite(combined_df$pvalue_transformed)] <- 200
+combined_df$set <- factor(unlist(lapply(combined_df$set, function(x) MPs[[x]])) , levels = levels(p_heatmap@data$metaprogram))
+
+# Select only positively correlated 
+combined_df <- combined_df %>% filter(correlation > 0)
+
+# visualize tfs from chris's article 
+combined_df <- combined_df %>%
+  mutate(
+    label_final = case_when(
+      sample %in% article.regs ~ sample,      # force label for article regs
+      !is.na(label) ~ label,                   # keep existing labels
+      TRUE ~ NA_character_
+    ),
+    label_font = ifelse(sample %in% article.regs, "bold", "plain")
+  )
+
+
+combined_df$label <- sapply(strsplit(combined_df$label,"_"), "[",1)
+
+# Create alternative df with only top 5 regulons displayed
+combined_df <- combined_df %>% group_by(y) %>% arrange(desc(correlation)) %>% slice_head(n=5) %>% mutate(num = row_number())
+
+# Create plot
+p_bubble <- ggplot(combined_df, aes(x = correlation, y = set,label = label, fontface = label_font, color=correlation)) +
+  # to visualize all tfs from chris's article, change label=label to label=label_final
+  geom_point(aes(size=correlation))+
+geom_text_repel(,
+  size = 4,
+  max.overlaps = Inf,
+  force = 0.7,
+  ylim = c(-Inf, Inf),           # Don't push labels outside plot area
+  xlim = c(-Inf, Inf),
+  min.segment.length = 0,
+  colour="black"
+)+
+  scale_size_continuous(
+    name = "Correlation",
+    range = c(0.5, 4)
+  ) +
+  scale_x_continuous(limit=c(0.3, 1.1))+
+  labs(
+    x = "Top correlated regulons",
+    y = "",
+    color = "Dataset"
+  ) +
+  theme_minimal() +
+  theme(
+    panel.grid.minor.y = element_blank(),
+     panel.grid.major.x = element_blank(), # Remove major vertical gridlines
+    panel.grid.minor.x = element_blank(),  # Remove minor vertical gridlines
+    axis.ticks.y = element_blank(),
+    axis.title.y=element_blank(),
+    axis.text.y=element_blank(),
+    legend.position = "none"
+  ) + guides(color = "none", size = "none")
+combined_plot <- p_heatmap + p_bubble + 
+  plot_layout(widths = c(0.8, 1), guides = "collect") &
+  theme(legend.position = "bottom")
+
+if (tfs_selected){
+ combined_df %>% dplyr::select(-label) %>% write.csv(paste("./results/REG_MP_correlation_selectedTFs_", n_modules, ".csv", sep=""), row.names=FALSE)
+} else{
+ combined_df %>% dplyr::select(-label) %>% write.csv(paste("./results/REG_MP_correlation_", n_modules, ".csv", sep=""), row.names=FALSE)
+}
+pdf("plots/heatmap_bubble_reduced.pdf", width=8, height=10)
+combined_plot
+dev.off()
+```
+
+
+
+
+
+
+
+
+
+
+
+
+

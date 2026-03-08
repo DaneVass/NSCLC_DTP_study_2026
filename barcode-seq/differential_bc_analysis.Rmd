@@ -1,0 +1,597 @@
+```{r load library, include=FALSE}
+library(magrittr)
+library(knitr)
+library(grid)
+library(tidyverse)
+library(ComplexHeatmap)
+library(dplyr)
+library(igraph)
+library(reshape2)
+library(RColorBrewer)
+library(edgeR)
+library(viridis)
+library(EnhancedVolcano)
+library(bartools)
+```
+
+# Load in the counts 
+```{r}
+
+# Load in the samples from 231206
+counts.231206 <- read.delim("231206_barcode_seq/preprocessed_data/counts/all_counts_combined.tsv", row.names = 1)
+
+invitro.samples.231206 <- c("SR05.H3122.M22.T0.rep2_S9_R1_001", "SR05.H3122.M20.T0.rep2_S8_R1_001", "SR03.H3122.M22.T0.rep1_S26_R1_001", "SR05.H3122.M22.T0.rep1_S29_R1_001", "SR03.H3122.M22.T0.rep2_S6_R1_001", "SR04.H358.DV01.T0.rep2_S7_R1_001", "SR03.H3122.M20.T0.rep1_S22_R1_001", "SR04.H358.DV01.T0.rep1_S27_R1_001", "SR05.H3122.M20.T0.rep1_S28_R1_001", "SR03.H3122.M20.T0.rep2_S5_R1_001")
+
+# Load in the samoles from 240207
+counts.240207 <- read.delim("240207_barcode_seq/preprocessed_data/counts/all_counts_combined.tsv", row.names = 1)
+```
+
+# Filter the loaded barcode data
+```{r}
+colnames(counts.231206[,intersect(grep("\\.T0", colnames(counts.231206)), which(!grepl("SR02", colnames(counts.231206))))])
+# Should be no invitros in 240207
+colnames(counts.240207[,grep("\\.T0", colnames(counts.240207))])
+
+counts.231206.filtered <- counts.231206[, which(!grepl("SR02", colnames(counts.231206)))]
+counts.231206.filtered$rn <- rownames(counts.231206.filtered)
+counts.240207$rn <- rownames(counts.240207)
+
+counts.merged <- merge(
+  counts.231206.filtered,
+  counts.240207,
+  by.x = "rn",
+  by.y = "rn",
+  all = TRUE
+)
+
+counts.merged[is.na(counts.merged)] <- 0   
+
+rownames(counts.merged) <- counts.merged$rn
+counts.merged <- counts.merged %>% dplyr::select(-rn)
+
+# Separating SR04 because its the only experiment with only GFP barcodes
+counts.merged.SR04 <- counts.merged[grep("GFP", rownames(counts.merged)),grep("SR04", colnames(counts.merged))]
+
+counts.merged <- counts.merged[grep("mCHERRY", rownames(counts.merged)),which(!grepl("SR04", colnames(counts.merged)))]
+```
+
+```{r}
+get_treatment <- function(sample.name){
+  if (grepl("\\.T0",sample.name)){
+    return("invitroT0")
+  }else if (grepl("invivoT0",sample.name)){
+    return("invivoT0")
+  }else if (grepl("DTP",sample.name)){
+    return("DTP")
+  }else if (grepl("DH",sample.name)){
+    return("DH")
+  }else if (grepl("VEH",sample.name)){
+    return("VEH")
+    #some sample names contain LOR but not treatment group (these are DTPs)
+  } else if (grepl("LOR",sample.name) & !grepl("DH",sample.name)){
+    return("DTP")
+  }
+}
+```
+
+## Convert counts table to DGElist and add groups 
+```{r}
+counts.dge <- DGEList(counts.merged)
+counts.dge$samples$treatment <- sapply(rownames(counts.dge$samples), get_treatment)
+
+counts.dge.SR04 <- DGEList(counts.merged.SR04)
+counts.dge.SR04$samples$treatment <- sapply(rownames(counts.dge.SR04$samples), get_treatment)
+```
+
+```{r}
+# substitute H3122M and H358M for H3122.M and H358.M 
+# Example array of strings
+sub.cl.names <- function(x) {
+  x <- gsub("H3122M", "H3122.M", x)
+  x <- gsub("H358M", "H358.M", x)
+  return(x)
+}
+
+# Apply substitution for H3122M and H358M
+rownames(counts.dge$samples) <- sapply(rownames(counts.dge$samples), sub.cl.names)
+
+
+# Print the modified array of strings
+sample.names <- sapply(strsplit(rownames(counts.dge$samples),".rep"), '[', 1)
+counts.dge$samples$sample.names <- sample.names
+samples.factorized <- as.factor(sample.names)
+counts.dge$samples$group <- as.integer(samples.factorized)
+uncorrelated.index <- which(calcReplicateCorr(counts.dge, group="group") < 0.9)
+uncorrelated.index
+calcReplicateCorr(counts.dge, group="group")[uncorrelated.index]
+uncorrelated.samples <- uncorrelated.index
+unique(samples.factorized[which(as.integer(samples.factorized) %in% uncorrelated.samples)])
+
+```
+```{r}
+getTopBar <- function(Barbie, column, percentile){
+  x <- Barbie$assay
+
+  # define a function for flagging top rows in each column
+  tops <- function(temp_col, cutoff_top){
+
+    if(is.null(cutoff_top)){
+      cutoff_top = 0.95 #set up default cutoff at 0.99
+    }
+    #rank the column with equal elements separated, by deceasing order
+    temp_rank <- rank(-temp_col, ties.method = "first") 
+
+    temp_sort <- sort(temp_col, decreasing = TRUE) #sort the column by decreasing order
+
+    temp_cumsum <- sapply(temp_rank, function(x) sum(temp_sort[1:x])) #calculating the cumulative contribution
+
+    temp_top <- temp_cumsum <= cutoff_top * sum(temp_col) #flag the top 95% of total counts
+
+    return(temp_top)
+  }
+
+  # column: flag the testing columns for selecting top rows.
+  if(is.null(column)){
+    column <- rep(TRUE, ncol(x))
+  }
+
+  top_mx <- apply(x, 2, cutoff_top=percentile, tops) # a matrix of flagging top rows in each column
+
+  top_flag <- rowSums(top_mx[, column]) > 0 # flag the rows defined as top at least once in the testing columns
+
+  updatedObject <- list(
+    assay = Barbie$assay,
+    metadata = Barbie$metadata,
+    prop = Barbie$prop,
+    CPM = Barbie$CPM,
+    presence = Barbie$presence,
+    rank = Barbie$rank,
+    is_top = top_flag,
+    clusters = Barbie$clusters,
+    color_panel = Barbie$color_panel
+    # Add other components as needed
+  )
+
+  # Include existing elements in the updatedObject
+  for (element_name in names(Barbie)) {
+    if (!(element_name %in% names(updatedObject))) {
+      updatedObject[[element_name]] <- Barbie[[element_name]]
+    }
+  }
+
+  return(updatedObject)
+}
+```
+
+```{r}
+counts.dge$samples$sample.name <- sapply(strsplit(rownames(counts.dge$samples), ".rep"), '[', 1)
+counts.dge.collapsed <- bartools::collapseReplicates(counts.dge[, !counts.dge$samples$group %in% uncorrelated.samples], group ="sample.name")
+```
+
+```{r}
+filter_by_percentile <- function(counts){
+  
+  treatment_col <- brewer.pal(length(unique(counts$samples$treatment)), "Paired")
+  names(treatment_col) <- unique(counts$samples$treatment)
+  
+  colours <- list(treatment=treatment_col)
+  
+  barbie.obj <- createBarbie(counts = counts$counts, 
+                            metadata = counts$samples,
+                          color_panel = colours)
+  
+  flag <- rowSums(barbie.obj$presence) >= 2
+  barbie.obj <- trimRow(Barbie = barbie.obj, 
+                        keep_rows = flag)
+  
+  barbie.obj <- getTopBar(Barbie = barbie.obj, column=NULL, percentile=0.99)
+
+  plot(PlotCircularContribution(Barbie = barbie.obj))
+  plot(PlotTotalContribution(barbie.obj))
+  
+  barbie.obj <- getTopBar(Barbie = barbie.obj, column=NULL, percentile=0.95)
+  
+  plot(PlotCircularContribution(Barbie = barbie.obj))
+  plot(PlotTotalContribution(barbie.obj))
+  
+  
+  barbie.obj <- trimRow(Barbie = barbie.obj, 
+                      keep_rows = barbie.obj$is_top)
+  dge.obj <- DGEList(counts = barbie.obj$assay, samples = barbie.obj$metadata)
+  dge.obj <- calcNormFactors(dge.obj)
+
+  return(dge.obj)
+}
+```
+
+```{r}
+draw_volcano <- function(markers, display.bcs, plot.name){
+    EnhancedVolcano(markers,
+    lab = markers$barcode,
+    selectLab = display.bcs,
+    x = 'logFC',
+    y = 'adj.P.Val',
+    title = plot.name,
+    pCutoff=0.05,
+    FCcutoff = 0.5,
+    pointSize = 1.5,
+    drawConnectors = TRUE,
+    parseLabels = TRUE,
+    widthConnectors = 0.2,
+    arrowheads = FALSE,
+    endsConnectors = "both",
+    labSize = 3.0)
+}
+```
+
+```{r}
+run_stat_testing <- function(counts.table, treatments, volcano.label){#, column.names){
+
+  # Create design matrix and fit linear model
+  mm <- model.matrix( ~ 0 + treatments)
+  #colnames(mm) <- column.names
+  y <- voom(counts.table, mm, plot = T)
+  fit <- lmFit(y, mm)
+  print(plotBarcodeBubble(counts.table, group="treatment"))
+  
+  # Plot boxplot 
+  plotting.counts <- counts.table$counts
+  colnames(plotting.counts) <- sapply(
+    strsplit(colnames(plotting.counts), "\\."), '[', 4 ) 
+  boxplot(edgeR::cpm(plotting.counts, log=TRUE))
+  
+  # Run differential analysis
+  contr <- makeContrasts(
+    DTPvVEH = treatmentsDTP - treatmentsVEH,
+    VitroVivo = treatmentsinvivoT0 - treatmentsinvitroT0,
+    levels = colnames(coef(fit))
+  )
+  tmp <- contrasts.fit(fit, contr)
+  tmp <- eBayes(tmp)
+  top.table.DTP.VEH <- topTable(tmp[, 1], sort.by = "P", n = Inf)
+  top.table.Vitro.Vivo <- topTable(tmp[, 2], sort.by = "P", n = Inf)
+  
+  results <- limma::decideTests(tmp)
+  
+  summary(results)
+  
+  top.table.DTP.VEH$barcode <- sapply(strsplit(rownames(top.table.DTP.VEH),"_"), '[', 5)
+  display.bcs <- top.table.DTP.VEH %>% dplyr::select(c(barcode, logFC, adj.P.Val))
+  display.bcs$direction <- ifelse(display.bcs$adj.P.Val < 0.05, ifelse(display.bcs$logFC < 0, "DOWN", "UP"), "NONRES")
+  
+  print(draw_volcano(top.table.DTP.VEH, display.bcs$barcode, volcano.label))
+  return(display.bcs)
+}
+```
+
+
+```{r}
+plotBubbles_v2 <- function(samples, diff.barcodes){
+  samples$samples$treatment <- factor(samples$samples$treatment,
+                                          levels = c("invitroT0", "invivoT0", "VEH", "DTP", "DH"))
+  
+  # Create the bubbleplot
+  plt <- plotBarcodeBubble(samples, group = "treatment", labelBarcodes =T, orderBarcodes = T)
+  
+  # Introduce order based on the invitro proportions
+  vitro.order <- plt$data %>% filter(treatment == "invitroT0") %>% dplyr::arrange(Proportion)
+  vitro.order$Position <- 1:nrow(vitro.order)
+  plt$data <- plt$data %>% dplyr::select(-Position) %>% left_join(vitro.order[, c("Barcode", "Position")], by = "Barcode")
+  
+  # Map differential log fold change to barcodes
+  diff.barcodes$barcode <- rownames(diff.barcodes)
+  colnames(diff.barcodes) <- c("Barcode", "logFC", "direction")
+  plt$data <- plt$data %>%
+    left_join(diff.barcodes[, c("Barcode", "logFC", "direction")], by = "Barcode")
+  
+  # Replace the missing logFC with 0 
+  plt$data$logFC[is.na(plt$data$logFC)] <- 0
+  
+  # Map color to log fold change
+  # TODO
+  plt$data$Color <- colour_values(plt$data$logFC, palette = "diverge_hsv")
+
+    plt$data$Color <- ifelse(plt$data$Barcode %in% rownames(diff.barcodes),
+                           plt$data$Color,
+                           "#BABABA")
+    print(plt)
+  
+  
+
+  plt <- plotBarcodeBubble(samples, group = "treatment", labelBarcodes =
+                             F)
+  
+  plt$data$Color <- ifelse(plt$data$Barcode %in% rownames(diff.barcodes),
+                           plt$data$Color,
+                           "#BABABA")
+  print(plt)
+  print(plotBarcodeBubble(samples, group = "treatment"))
+  return (plt)
+}
+```
+
+```{r}
+vis_barplot_proportion <- function(diff.barcodes, plt_bcs){
+  diff.barcodes$Barcode <- rownames(diff.barcodes)
+
+barplot <- plt_bcs$data %>% left_join(diff.barcodes, by="Barcode") %>% 
+  dplyr::mutate(direction = replace_na(direction, "NONRES")) %>% 
+  filter(treatment != "invivoT0") %>% 
+  dplyr::mutate(direction=factor(direction, levels = c("NONRES", "DOWN", "UP"))) %>% 
+  group_by(treatment) %>% 
+  mutate(PropNormed = Proportion/(sum(Proportion) / 100)) %>%
+  ungroup()  %>%  
+  ggplot(aes(x = treatment, y = PropNormed, fill = direction)) +
+  geom_bar(stat = "identity") +
+  labs(y = "Proportion", title = "Stacked Bar Plot by Treatment and Direction") +
+  theme_minimal()
+print(barplot)
+#marge(plt_bcs$data, diff.barcodes.M20, how="left")
+out.df <- plt_bcs$data %>% left_join(diff.barcodes, by="Barcode") %>% 
+  dplyr::mutate(direction = replace_na(direction, "NONRES")) %>% 
+  filter(treatment != "invivoT0") %>% 
+  dplyr::mutate(direction=factor(direction, levels = c("NONRES", "DOWN", "UP"))) %>% 
+  group_by(treatment) %>% 
+  mutate(PropNormed = Proportion/(sum(Proportion) / 100)) %>%
+  ungroup()
+return (out.df)
+}
+```
+
+
+## Visualize SR03 M20
+
+```{r}
+counts.normalized.seq.run <- counts.dge.collapsed[, base::grep("SR03", counts.dge.collapsed$samples$sample.names)]
+counts.normalized.seq.run$counts <- edgeR::cpm(counts.normalized.seq.run)
+M20.samples <- counts.normalized.seq.run[, which(sapply(
+  strsplit(counts.normalized.seq.run$sample$sample.name, "\\."), '[', 3 ) == "M20")]
+
+M20.samples <- filter_by_percentile(M20.samples)
+
+treatment.SR03.M20 <- M20.samples$samples$treatment
+
+diff.barcodes <- run_stat_testing(M20.samples,
+                                      treatment.SR03.M20,
+                                      "SR03 M20 differential barcodes DTP vs VEH")
+
+write.csv(diff.barcodes, file="231206_barcode_seq_analysis/results/SR03_M20_bcs.csv", sep=",", quote = F, row.names = F)
+
+diff.barcodes.signif <- diff.barcodes %>% filter(adj.P.Val < 0.05)
+plt_bcs <- plotBubbles_v2(M20.samples, diff.barcodes.signif)
+
+#dev.off()
+
+pdf("231206_barcode_seq_analysis/plots_differentialBCanalysis/BC_proportion_by_DIR_SR03_M20.pdf", width=10, height=8)
+
+out.df <- vis_barplot_proportion(diff.barcodes, plt_bcs)
+dev.off()
+
+write.csv(out.df, "231206_barcode_seq_analysis/results/SR03_M20_BC_proportions_withDirection.csv", row.names = F)
+```
+
+## Visualize SR03 M22
+
+```{r}
+  M22.samples <- counts.normalized.seq.run[, which(sapply(
+    strsplit(counts.normalized.seq.run$sample$sample.name, "\\."),
+    '[',
+    3
+  ) == "M22")]
+M22.samples <- filter_by_percentile(M22.samples)
+
+
+  treatment.SR03.M22 <- M22.samples$samples$treatment
+#  pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR03_M22_diff_analysis_CPMNorm_V2.pdf", height=8, width=8)
+  diff.barcodes <-run_stat_testing(M22.samples, treatment.SR03.M22, "SR03 M22 differential barcodes DTP vs VEH")
+  
+  write.csv(diff.barcodes, file="231206_barcode_seq_analysis/results/SR03_M22_bcs.csv", sep=",", quote = F, row.names = F)
+  
+  diff.barcodes.signif <- diff.barcodes %>% filter(adj.P.Val < 0.05)
+plt_bcs <- plotBubbles_v2(M22.samples, diff.barcodes.signif)
+
+#  dev.off()
+  
+  pdf("231206_barcode_seq_analysis/plots_differentialBCanalysis/BC_proportion_by_DIR_SR03_M22.pdf", width=10, height=8)
+
+out.df <- vis_barplot_proportion(diff.barcodes, plt_bcs)
+dev.off()
+
+write.csv(out.df, "231206_barcode_seq_analysis/results/SR03_M22_BC_proportions_withDirection.csv", row.names = F)
+```
+
+## Visualize SR05 M20 
+
+```{r}
+counts.normalized.seq.run <- counts.dge.collapsed[, grep("SR05", counts.dge.collapsed$samples$sample.names)]
+counts.normalized.seq.run$counts <- edgeR::cpm(counts.normalized.seq.run)
+M20.samples <- counts.normalized.seq.run[, which(sapply(
+  strsplit(counts.normalized.seq.run$sample$sample.name, "\\."), '[', 3 ) == "M20")]
+
+M20.samples <- filter_by_percentile(M20.samples)
+
+treatment.SR05.M20 <- M20.samples$samples$treatment
+#  pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR05_M20_diff_analysis_CPMNorm_V2.pdf", height=8, width=8)
+diff.barcodes <- run_stat_testing(M20.samples,
+                                      treatment.SR05.M20,
+                                      "SR05 M20 differential barcodes DTP vs VEH")
+```
+```{r}
+write.csv(diff.barcodes, file="/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR05_M20_bcs.csv", sep=",", quote = F, row.names = F)
+
+diff.barcodes.signif <- diff.barcodes %>% filter(adj.P.Val < 0.05)
+plt_bcs <- plotBubbles_v2(M20.samples, diff.barcodes.signif)
+
+#dev.off()
+
+pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/BC_proportion_by_DIR_SR05_M20.pdf", width=10, height=8)
+
+out.df <- vis_barplot_proportion(diff.barcodes, plt_bcs)
+dev.off()
+
+write.csv(out.df, "/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR05_M20_BC_proportions_withDirection.csv", row.names = F)
+```
+
+```{r}
+# Check VEH detected barcodes vs DTP detected BCs
+d.m20 <- M20.samples[, grep("VEH", colnames(M20.samples))]
+nonzero.veh <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.veh)
+
+d.m20 <- M20.samples[, grep("DTP", colnames(M20.samples))]
+nonzero.dtp <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.dtp)
+```
+
+
+## Visualize SR05 M22
+```{r}
+M22.samples <- counts.normalized.seq.run[, which(sapply(
+  strsplit(counts.normalized.seq.run$sample$sample.name, "\\."), '[', 3 ) == "M22")]
+
+M22.samples <- filter_by_percentile(M22.samples)
+
+treatment.SR05.M22 <- M22.samples$samples$treatment
+#  pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR05_M22_diff_analysis_CPMNorm_V2.pdf", height=8, width=8)
+diff.barcodes <- run_stat_testing(M22.samples,
+                                      treatment.SR05.M22,
+                                      "SR05 M22 differential barcodes DTP vs VEH")
+
+write.csv(diff.barcodes, file="/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR05_M22_bcs.csv", sep=",", quote = F, row.names = F)
+
+diff.barcodes.signif <- diff.barcodes %>% filter(adj.P.Val < 0.05)
+plt_bcs <- plotBubbles_v2(M22.samples, diff.barcodes.signif)
+
+#dev.off()
+
+pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/BC_proportion_by_DIR_SR05_M22.pdf", width=10, height=8)
+
+out.df <- vis_barplot_proportion(diff.barcodes, plt_bcs)
+dev.off()
+
+write.csv(out.df, "/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR05_M22_BC_proportions_withDirection.csv", row.names = F)
+```
+```{r}
+# Check VEH detected barcodes vs DTP detected BCs
+d.m20 <- M22.samples[, grep("VEH", colnames(M20.samples))]
+nonzero.veh <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.veh)
+d.m20 <- M22.samples[, grep("DTP", colnames(M20.samples))]
+
+nonzero.dtp <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.dtp)
+```
+
+
+## Visualize SR06 M2
+
+```{r}
+counts.normalized.seq.run <- counts.dge.collapsed[, grep("SR06", counts.dge.collapsed$samples$sample.names)]
+counts.normalized.seq.run$counts <- edgeR::cpm(counts.normalized.seq.run)
+
+M2.samples <- counts.normalized.seq.run[, which(sapply(
+  strsplit(counts.normalized.seq.run$sample$sample.name, "\\."), '[', 3 ) == "M2")]
+
+M2.samples <- filter_by_percentile(M2.samples)
+
+treatment.SR06.M2 <- M2.samples$samples$treatment
+#  pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR06_M2_diff_analysis_CPMNorm_V2.pdf", height=8, width=8)
+diff.barcodes <- run_stat_testing(M2.samples,
+                                      treatment.SR06.M2,
+                                      "SR06 M2 differential barcodes DTP vs VEH")
+
+write.csv(diff.barcodes, file="/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR06_M2_bcs.csv", sep=",", quote = F, row.names = F)
+
+diff.barcodes.signif <- diff.barcodes %>% filter(adj.P.Val < 0.05)
+plt_bcs <- plotBubbles_v2(M2.samples, diff.barcodes.signif)
+
+pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/BC_proportion_by_DIR_SR06_M22.pdf", width=10, height=8)
+
+out.df <- vis_barplot_proportion(diff.barcodes, plt_bcs)
+dev.off()
+
+write.csv(out.df, "/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR06_M2_BC_proportions_withDirection.csv", row.names = F)
+#dev.off()
+```
+```{r}
+# Check VEH detected barcodes vs DTP detected BCs
+d.m20 <- M2.samples[, grep("VEH", colnames(M20.samples))]
+nonzero.veh <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.veh)
+d.m20 <- M2.samples[, grep("DTP", colnames(M20.samples))]
+nonzero.dtp <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.dtp)
+```
+
+```{r}
+M6.samples <- counts.normalized.seq.run[, which(sapply(
+  strsplit(counts.normalized.seq.run$sample$sample.name, "\\."), '[', 3 ) == "M6")]
+
+M6.samples <- filter_by_percentile(M6.samples)
+treatment.SR06.M6 <- M6.samples$samples$treatment
+  pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR06_M6_diff_analysis_CPMNorm.pdf", height=8, width=8)
+diff.barcodes.M6 <- run_stat_testing(M6.samples,
+                                      treatment.SR06.M6,
+                                      "SR06 M6 differential barcodes DTP vs VEH")
+
+write.csv(diff.barcodes.M6, file="/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/results/SR06_M6_bcs.csv", sep=",", quote = F, row.names = F)
+
+plotBubbles(M6.samples, diff.barcodes.M6)
+
+# TODO plot UMAP
+dev.off()
+```
+```{r}
+# Check VEH detected barcodes vs DTP detected BCs
+d.m20 <- M6.samples[, grep("VEH", colnames(M20.samples))]
+nonzero.veh <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.veh)
+
+d.m20 <- M6.samples[, grep("DTP", colnames(M20.samples))]
+nonzero.dtp <- d.m20$counts[rowSums(d.m20$counts) > 0,]
+nrow(nonzero.dtp)
+```
+
+## Plot cleaned bubbleplot for SR06 M2
+```{r}
+
+# Filter by SR06
+counts.normalized.seq.run <- counts.dge.collapsed[, grep("SR06", counts.dge.collapsed$samples$sample.names)]
+
+# Normalize
+#counts.normalized.seq.run$counts <- edgeR::cpm(counts.normalized.seq.run)
+
+# Separate primary mouse from sample name
+counts.normalized.seq.run$samples$primary.mouse <- substr(counts.normalized.seq.run$samples$sample.name, 11, 12)
+
+# Select only M2
+counts.normalized.seq.run <- counts.normalized.seq.run[, counts.normalized.seq.run$samples$primary.mouse == "M2"]
+
+# Remove engraft samples
+counts.filtered <- counts.normalized.seq.run[,counts.normalized.seq.run$samples$treatment != "invivoT0"]
+
+# Add custom order 
+#counts.filtered$samples$treatment <- factor(counts.filtered$samples$treatment, levels = c("invitroT0", "VEH", "DTP"), ordered = TRUE)
+
+# Add secondary mouse column
+counts.filtered$samples$secondary.mouse <- sapply(str_split(counts.filtered$samples$sample.name, "\\."), tail, 1)
+
+# Remove these mice
+mice.to.remove <- c("M12", "M1")
+counts.filtered <- counts.filtered[,!(counts.filtered$samples$secondary.mouse %in% mice.to.remove) ]
+
+plt <- plotBarcodeBubble(counts.filtered, group="treatment", labelBarcodes = F)
+pdf("/dawson_genomics/Projects/pfizer_lung_cancer/231206_barcode_seq/231206_barcode_seq_analysis/plots_differentialBCanalysis/SR06_bubbleplot.pdf", width=8, height=6)
+plotOrderedBubble(counts.filtered, group="treatment", orderSample = "SR06.H358.M2.T0", labelBarcodes = F)
+dev.off()
+```
+```{r}
+plt <- plotBarcodeBubble(counts.filtered, group="treatment", labelBarcodes = F)
+plt
+plotOrderedBubble(counts.filtered, group="treatment", orderSample = "SR06.H358.M2.T0", labelBarcodes = F)
+```
+
+
+# TODO visualize barcode bubble with greyed out non-significant barcodes
+# TODO visualize UMAP with greyed out non-significant barcode cells
+# TODO include DTP-DH comparison 
